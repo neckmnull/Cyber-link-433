@@ -1,10 +1,7 @@
 #pragma once
 
-// Предварительная распиновка для ESP32-C3 + E32. Уточняется в спринте 2.
-#define E32_TX_PIN 21   // ESP32 TX -> E32 RX
-#define E32_RX_PIN 20   // ESP32 RX <- E32 TX
-#define E32_M0_PIN 3
-#define E32_M1_PIN 4
-#define E32_AUX_PIN 7
+// Предварительная распиновка ESP32-C6 -> плата E22-400MBH-SC (STM32). Уточняется в спринте 2.
+#define RADIO_UART_TX_PIN 16   // ESP32-C6 TX -> STM32 RX
+#define RADIO_UART_RX_PIN 17   // ESP32-C6 RX <- STM32 TX
 
-#define E32_UART_BAUD 9600
+#define RADIO_UART_BAUD 115200
