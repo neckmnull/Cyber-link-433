@@ -3,10 +3,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-static const char* TAG = "stealthmesh";
+static const char* TAG = "cyberlink";
 
 extern "C" void app_main(void) {
-    ESP_LOGI(TAG, "StealthMesh node starting");
+    ESP_LOGI(TAG, "Cyber-link 433 node starting");
     ESP_LOGI(TAG, "Radio UART: TX=%d RX=%d, %d baud", RADIO_UART_TX_PIN, RADIO_UART_RX_PIN, RADIO_UART_BAUD);
 
     unsigned long uptime = 0;
