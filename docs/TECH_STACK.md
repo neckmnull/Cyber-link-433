@@ -16,5 +16,5 @@
 | Прошивка `ESP32-C6` | `C/C++`, нативный `ESP-IDF 5.4.1`, `FreeRTOS`, `NVS` |
 | Прошивка `STM32F103` | `C`, `STM32 HAL`, `CMake + arm-none-eabi-gcc`, прошивка через `ESP32-C6` (`BOOT0`) |
 | Веб-интерфейс (целевой) | Локальная точка доступа `Wi-Fi`, `HTTP + JSON` Device API, чистый `HTML/CSS/JS` без внешних CDN |
-| Инженерный CAD и печать | `Python / OpenCASCADE (B-Rep)`, 10-законный автоматический верификатор, `Creality K1C` (`0,40 мм`, `Hyper PLA-CF`) |
+| Инженерный CAD и печать | `Autodesk Fusion 360`, 3D-печать на `Creality K1C` (`0,40 мм`, `Hyper PLA-CF`) |
 | Контроль качества | `GitHub Actions CI`, host `unittest`, `tools/check_secrets.py` |
