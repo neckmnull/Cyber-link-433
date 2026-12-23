@@ -1,0 +1,5 @@
+# Key storage (NVS) encrypted with a key that only this chip can compute: a copy of the flash is
+# useless without the chip. The first start burns eFuse key block 5, which cannot be undone.
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5

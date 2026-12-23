@@ -1,0 +1,310 @@
+enum AppThemeMode { system, light, dark }
+
+enum ListDensity { comfortable, compact }
+
+enum AutoLock { immediately, seconds30, minute1, minutes5, manual }
+
+enum AppFontFamily { robotoFlex, manrope, lora }
+
+enum AppPalette { ocean, blackWhite }
+
+/// Accent option for the Black & White palette. The orange value is the
+/// vivid accent color shared by the app icon reference.
+enum AppBlackWhiteAccent { none, orange }
+
+const int kBlackWhiteAccentOrange = 0xFFFD6A01;
+
+enum WallpaperKind { solid, gradient, pattern, photo }
+
+extension AppThemeModeX on AppThemeMode {
+  String get label => switch (this) {
+    AppThemeMode.system => 'Системная',
+    AppThemeMode.light => 'Светлая',
+    AppThemeMode.dark => 'Тёмная',
+  };
+}
+
+extension ListDensityX on ListDensity {
+  String get label => switch (this) {
+    ListDensity.comfortable => 'Обычная',
+    ListDensity.compact => 'Компактная',
+  };
+}
+
+extension AutoLockX on AutoLock {
+  String get label => switch (this) {
+    AutoLock.immediately => 'Сразу при выходе из приложения',
+    AutoLock.seconds30 => 'Через 30 секунд',
+    AutoLock.minute1 => 'Через 1 минуту',
+    AutoLock.minutes5 => 'Через 5 минут',
+    AutoLock.manual => 'Вручную',
+  };
+
+  Duration? get duration => switch (this) {
+    AutoLock.immediately => Duration.zero,
+    AutoLock.seconds30 => const Duration(seconds: 30),
+    AutoLock.minute1 => const Duration(minutes: 1),
+    AutoLock.minutes5 => const Duration(minutes: 5),
+    AutoLock.manual => null,
+  };
+}
+
+extension AppFontFamilyX on AppFontFamily {
+  String get label => switch (this) {
+    AppFontFamily.robotoFlex => 'Современный',
+    AppFontFamily.manrope => 'Тонкий',
+    AppFontFamily.lora => 'С засечками',
+  };
+
+  String get familyName => switch (this) {
+    AppFontFamily.robotoFlex => 'RobotoFlexVariable',
+    AppFontFamily.manrope => 'Manrope',
+    AppFontFamily.lora => 'Lora',
+  };
+
+  String get fontName => switch (this) {
+    AppFontFamily.robotoFlex => 'Roboto Flex',
+    AppFontFamily.manrope => 'Manrope Light',
+    AppFontFamily.lora => 'Lora',
+  };
+}
+
+extension AppPaletteX on AppPalette {
+  String get label => switch (this) {
+    AppPalette.ocean => 'Океан',
+    AppPalette.blackWhite => 'Чёрный и белый',
+  };
+
+  String get shortLabel => switch (this) {
+    AppPalette.ocean => 'Океан',
+    AppPalette.blackWhite => 'Чёрный и белый',
+  };
+}
+
+extension AppBlackWhiteAccentX on AppBlackWhiteAccent {
+  String get label => switch (this) {
+    AppBlackWhiteAccent.none => 'Без акцента',
+    AppBlackWhiteAccent.orange => 'Оранжевый акцент',
+  };
+}
+
+/// A local chat wallpaper descriptor. Photo paths point only to a private
+/// application support directory; wallpapers are never uploaded.
+class ChatWallpaper {
+  const ChatWallpaper({
+    required this.id,
+    required this.kind,
+    this.colors = const <int>[0xFFF3E8FF],
+    this.pattern = 'dots',
+    this.photoPath,
+  });
+
+  const ChatWallpaper.defaultWallpaper()
+    : id = 'default',
+      kind = WallpaperKind.solid,
+      colors = const <int>[0xFFF3E8FF],
+      pattern = 'dots',
+      photoPath = null;
+
+  final String id;
+  final WallpaperKind kind;
+  final List<int> colors;
+  final String pattern;
+  final String? photoPath;
+
+  bool get isDefault => id == 'default';
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'kind': kind.name,
+    'colors': colors,
+    'pattern': pattern,
+    'photoPath': photoPath,
+  };
+
+  factory ChatWallpaper.fromJson(Object? source) {
+    if (source is! Map) return const ChatWallpaper.defaultWallpaper();
+    final map = Map<String, Object?>.from(source);
+    final kind = WallpaperKind.values.firstWhere(
+      (value) => value.name == map['kind'],
+      orElse: () => WallpaperKind.solid,
+    );
+    final colors = map['colors'] is List
+        ? (map['colors'] as List)
+              .whereType<num>()
+              .map((v) => v.toInt())
+              .toList()
+        : const <int>[0xFFF3E8FF];
+    return ChatWallpaper(
+      id: map['id'] is String ? map['id']! as String : 'default',
+      kind: kind,
+      colors: colors.isEmpty ? const <int>[0xFFF3E8FF] : colors,
+      pattern: map['pattern'] is String ? map['pattern']! as String : 'dots',
+      photoPath: map['photoPath'] is String
+          ? map['photoPath']! as String
+          : null,
+    );
+  }
+}
+
+class AppSettings {
+  const AppSettings({
+    this.themeMode = AppThemeMode.system,
+    this.palette = AppPalette.ocean,
+    this.textScale = 1.0,
+    this.density = ListDensity.comfortable,
+    this.fontFamily = AppFontFamily.robotoFlex,
+    this.blackWhiteAccent = AppBlackWhiteAccent.none,
+    this.largeTargets = false,
+    this.notifications = false,
+    this.autoLock = AutoLock.minute1,
+    this.highContrast = false,
+    this.defaultWallpaper = const ChatWallpaper.defaultWallpaper(),
+    this.conversationWallpapers = const <String, ChatWallpaper>{},
+    this.recentEmojis = const <String>[],
+    this.peerName = 'Собеседник',
+    this.verifiedKey,
+  });
+
+  final AppThemeMode themeMode;
+  final AppPalette palette;
+  final double textScale;
+  final ListDensity density;
+  final AppFontFamily fontFamily;
+  final AppBlackWhiteAccent blackWhiteAccent;
+  final bool largeTargets;
+  final bool notifications;
+  final AutoLock autoLock;
+  final bool highContrast;
+  final ChatWallpaper defaultWallpaper;
+  final Map<String, ChatWallpaper> conversationWallpapers;
+  final List<String> recentEmojis;
+
+  /// Local name of the person holding the paired radio; never sent on air.
+  final String peerName;
+
+  /// Fingerprint of the radio key confirmed on this phone. Not a secret.
+  final String? verifiedKey;
+
+  ChatWallpaper wallpaperFor(String conversationId) =>
+      conversationWallpapers[conversationId] ?? defaultWallpaper;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'themeMode': themeMode.name,
+    'palette': palette.name,
+    'textScale': textScale,
+    'density': density.name,
+    'fontFamily': fontFamily.name,
+    'blackWhiteAccent': blackWhiteAccent.name,
+    'largeTargets': largeTargets,
+    'notifications': notifications,
+    'autoLock': autoLock.name,
+    'highContrast': highContrast,
+    'defaultWallpaper': defaultWallpaper.toJson(),
+    'conversationWallpapers': conversationWallpapers.map(
+      (key, value) => MapEntry<String, Object?>(key, value.toJson()),
+    ),
+    'recentEmojis': recentEmojis,
+    'peerName': peerName,
+    'verifiedKey': verifiedKey,
+  };
+
+  factory AppSettings.fromJson(Object? source) {
+    if (source is! Map) return const AppSettings();
+    final map = Map<String, Object?>.from(source);
+    T enumValue<T extends Enum>(List<T> values, Object? raw, T fallback) =>
+        values.firstWhere((value) => value.name == raw, orElse: () => fallback);
+    final rawWallpapers = map['conversationWallpapers'];
+    final wallpapers = <String, ChatWallpaper>{};
+    if (rawWallpapers is Map) {
+      for (final entry in rawWallpapers.entries) {
+        if (entry.key is String) {
+          wallpapers[entry.key! as String] = ChatWallpaper.fromJson(
+            entry.value,
+          );
+        }
+      }
+    }
+    final scale = map['textScale'];
+    return AppSettings(
+      themeMode: enumValue(
+        AppThemeMode.values,
+        map['themeMode'],
+        AppThemeMode.system,
+      ),
+      palette: enumValue(AppPalette.values, map['palette'], AppPalette.ocean),
+      textScale: scale is num ? scale.toDouble().clamp(0.8, 1.6) : 1.0,
+      density: enumValue(
+        ListDensity.values,
+        map['density'],
+        ListDensity.comfortable,
+      ),
+      fontFamily: enumValue(
+        AppFontFamily.values,
+        map['fontFamily'],
+        AppFontFamily.robotoFlex,
+      ),
+      blackWhiteAccent: enumValue(
+        AppBlackWhiteAccent.values,
+        map['blackWhiteAccent'],
+        AppBlackWhiteAccent.none,
+      ),
+      largeTargets: map['largeTargets'] is bool
+          ? map['largeTargets']! as bool
+          : false,
+      notifications: map['notifications'] == true,
+      autoLock: enumValue(AutoLock.values, map['autoLock'], AutoLock.minute1),
+      highContrast: map['highContrast'] is bool
+          ? map['highContrast']! as bool
+          : false,
+      defaultWallpaper: ChatWallpaper.fromJson(map['defaultWallpaper']),
+      conversationWallpapers: wallpapers,
+      recentEmojis: map['recentEmojis'] is List
+          ? (map['recentEmojis'] as List).whereType<String>().take(24).toList()
+          : const <String>[],
+      peerName: map['peerName'] is String
+          ? map['peerName']! as String
+          : 'Собеседник',
+      verifiedKey: map['verifiedKey'] is String
+          ? map['verifiedKey']! as String
+          : null,
+    );
+  }
+
+  AppSettings copyWith({
+    AppThemeMode? themeMode,
+    AppPalette? palette,
+    double? textScale,
+    ListDensity? density,
+    AppFontFamily? fontFamily,
+    AppBlackWhiteAccent? blackWhiteAccent,
+    bool? largeTargets,
+    bool? notifications,
+    AutoLock? autoLock,
+    bool? highContrast,
+    ChatWallpaper? defaultWallpaper,
+    Map<String, ChatWallpaper>? conversationWallpapers,
+    List<String>? recentEmojis,
+    String? peerName,
+    String? Function()? verifiedKey,
+  }) {
+    return AppSettings(
+      themeMode: themeMode ?? this.themeMode,
+      palette: palette ?? this.palette,
+      textScale: textScale ?? this.textScale,
+      density: density ?? this.density,
+      fontFamily: fontFamily ?? this.fontFamily,
+      blackWhiteAccent: blackWhiteAccent ?? this.blackWhiteAccent,
+      largeTargets: largeTargets ?? this.largeTargets,
+      notifications: notifications ?? this.notifications,
+      autoLock: autoLock ?? this.autoLock,
+      highContrast: highContrast ?? this.highContrast,
+      defaultWallpaper: defaultWallpaper ?? this.defaultWallpaper,
+      conversationWallpapers:
+          conversationWallpapers ?? this.conversationWallpapers,
+      recentEmojis: recentEmojis ?? this.recentEmojis,
+      peerName: peerName ?? this.peerName,
+      verifiedKey: verifiedKey == null ? this.verifiedKey : verifiedKey(),
+    );
+  }
+}

@@ -1,12 +1,19 @@
 // Turns the ESP32-C6 into a USB-to-UART adapter for the STM32 ROM bootloader:
-// bytes pass unchanged between the USB console and UART0 (TX GPIO16, RX GPIO17), 57600 8E1.
+// bytes pass unchanged between the USB console and UART1 (TX GPIO18, RX GPIO19), 57600 8E1,
+// matching the assembled Cyber-Link 433 RED <-> BLACK 6-pin Radio Bay wiring.
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define BRIDGE_UART UART_NUM_0
+#define BRIDGE_UART UART_NUM_1
+#ifndef BRIDGE_TX_GPIO
+#define BRIDGE_TX_GPIO 18
+#endif
+#ifndef BRIDGE_RX_GPIO
+#define BRIDGE_RX_GPIO 19
+#endif
 
 static void usb_to_uart(void* unused) {
     uint8_t buffer[256];
@@ -46,7 +53,7 @@ void app_main(void) {
     };
     ESP_ERROR_CHECK(uart_driver_install(BRIDGE_UART, 2048, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(BRIDGE_UART, &config));
-    ESP_ERROR_CHECK(uart_set_pin(BRIDGE_UART, 16, 17, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    ESP_ERROR_CHECK(uart_set_pin(BRIDGE_UART, BRIDGE_TX_GPIO, BRIDGE_RX_GPIO, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
     xTaskCreate(usb_to_uart, "usb_to_uart", 3072, NULL, 10, NULL);
     xTaskCreate(uart_to_usb, "uart_to_usb", 3072, NULL, 10, NULL);

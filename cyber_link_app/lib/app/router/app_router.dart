@@ -1,0 +1,52 @@
+import 'package:flutter/material.dart';
+
+import '../../features/chats/presentation/conversation_screen.dart';
+import '../../features/chats/presentation/wallpaper_screen.dart';
+import '../../features/contacts/presentation/contacts_screen.dart';
+import '../../features/field/presentation/points_screen.dart';
+import '../../features/pairing/presentation/pairing_screen.dart';
+import '../../features/profiles/presentation/edit_own_profile_screen.dart';
+import '../../features/profiles/presentation/own_profile_screen.dart';
+import '../../features/security/presentation/security_screen.dart';
+import '../../features/settings/presentation/settings_detail_screens.dart';
+
+/// All navigation is defined in one place. Screens only push named routes.
+class AppRouter {
+  static Route<dynamic> onGenerateRoute(RouteSettings settings) {
+    final args = settings.arguments;
+    return MaterialPageRoute<dynamic>(
+      settings: settings,
+      builder: (context) => switch (settings.name) {
+        '/conversation' => const ConversationScreen(),
+        '/wallpaper' => WallpaperScreen(
+          conversationId: (args as WallpaperScreenArgs?)?.conversationId,
+        ),
+        '/pair' => const PairingScreen(),
+        '/contacts' => const ContactsScreen(),
+        '/points' => const PointsScreen(),
+        '/ownProfile' => const OwnProfileScreen(),
+        '/editOwnProfile' => const EditOwnProfileScreen(),
+        '/security' => const SecurityScreen(),
+        '/appearance' => const AppearanceScreen(),
+        '/typography' => const TypographyScreen(),
+        '/accessibility' => const AccessibilityScreen(),
+        '/about' => const AboutScreen(),
+        _ => const UnknownRouteScreen(),
+      },
+    );
+  }
+}
+
+class UnknownRouteScreen extends StatelessWidget {
+  const UnknownRouteScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Экран не найден')),
+      body: const Center(
+        child: Text('Этот раздел недоступен в текущей сборке.'),
+      ),
+    );
+  }
+}

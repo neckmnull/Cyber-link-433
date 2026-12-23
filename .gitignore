@@ -1,6 +1,50 @@
+# Local firmware configuration and secrets
+secrets.h
+**/secrets.h
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Native ESP-IDF output (also ignore old PlatformIO caches)
+.pio/
+managed_components/
+.vscode/
 build/
+dist/
+cmake-build-*/
 sdkconfig
 sdkconfig.old
-managed_components/
-dependencies.lock
-.vscode/
+*.bin
+*.elf
+*.map
+
+# Python and local tools
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+
+# Local archives and scratch data
+_local*/
+scratch/
+
+# Local build validation logs
+build-install.log
+build-install.err
+
+# Android native app build outputs and local config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore

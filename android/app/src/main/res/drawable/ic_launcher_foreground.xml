@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Antenna wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#64D8FF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M36,41A22,22 0 0,1 72,41" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B8EAFF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M43,49A13,13 0 0,1 65,49" />
+    <!-- Shielded radio link node -->
+    <path
+        android:fillColor="#4FD1FF"
+        android:pathData="M54,53m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E8F8FF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M54,58L54,75M42,66L54,77L66,66" />
+</vector>

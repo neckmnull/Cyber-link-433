@@ -1,0 +1,19 @@
+Copyright (c) 2026 neckmnull and the Cyber-link 433 team. All rights reserved.
+
+This repository and everything in it (source code, firmware, build scripts, documentation,
+diagrams and images) is proprietary and confidential. No license is granted.
+
+Without prior written permission from the copyright holders you may not copy, reproduce,
+modify, merge, publish, distribute, sublicense, sell, or otherwise use any part of this
+repository, in whole or in part, in source or compiled form.
+
+People given access by the copyright holders, such as course reviewers, may view and build
+the code solely to review the project. Access to the repository on GitHub does not grant
+any other right.
+
+Files written by third parties keep their own copyright notices and licenses, for example
+firmware/stm32/Core/Inc/stm32f1xx_hal_conf.h (STMicroelectronics).
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO
+EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY
+ARISING FROM THE SOFTWARE OR ITS USE.

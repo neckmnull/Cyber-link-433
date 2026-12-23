@@ -1,0 +1,8 @@
+menu "StealthMesh research prototype"
+    config STEALTHMESH_ENABLE_LEGACY
+        bool "Enable UNSAFE legacy E32 / HTTP prototype"
+        default n
+        help
+            Isolated laboratory use only. Requires local secrets.h credentials.
+            Release builds reject this option. No authenticated delivery or mesh.
+endmenu

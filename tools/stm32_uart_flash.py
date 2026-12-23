@@ -16,6 +16,8 @@ import serial
 
 ACK, NACK = 0x79, 0x1F
 FLASH_BASE = 0x08000000
+FLASH_BYTES = 64 * 1024
+CHIP_ID = 0x410  # STM32F103 with 64-128 KB
 FLASH_SIZE_REGISTER = 0x1FFFF7E0
 
 
@@ -104,6 +106,18 @@ class Bootloader:
         self.address(address)
 
 
+def write_problem(chip, firmware):
+    """Why this image must not be written to this chip; None if it may. Called before erasing."""
+    if chip != CHIP_ID:
+        return f"chip id 0x{chip:03x} is not the STM32F103C8 of the radio board (0x{CHIP_ID:03x})"
+    if not 0 < len(firmware) <= FLASH_BYTES:
+        return f"image of {len(firmware)} bytes does not fit into {FLASH_BYTES} bytes of flash"
+    stack, entry = (int.from_bytes(firmware[i:i + 4], "little") for i in (0, 4))
+    if not (0x20000000 < stack <= 0x20005000 and FLASH_BASE < entry < FLASH_BASE + FLASH_BYTES):
+        return "this file is not a firmware image for address 0x08000000"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("port")
@@ -121,6 +135,13 @@ def main():
     boot.sync()
     version, supported, chip = boot.info()
     print(f"bootloader {version >> 4}.{version & 15}, chip id 0x{chip:03x}")
+    firmware = b""
+    if args.write:
+        with open(args.write, "rb") as file:
+            firmware = file.read()
+        problem = write_problem(chip, firmware)
+        if problem:
+            sys.exit(problem)
 
     try:
         size_kb = int.from_bytes(boot.read(FLASH_SIZE_REGISTER, 2), "little")
@@ -138,13 +159,11 @@ def main():
     else:
         print(f"flash {size_kb} KB, saving a backup to {args.backup}")
         image = b"".join(boot.read(FLASH_BASE + offset, 256) for offset in range(0, size_kb * 1024, 256))
-        with open(args.backup, "wb") as file:
+        with open(args.backup, "xb") as file:  # never replace the backup of the factory firmware
             file.write(image)
     if not args.write:
         return
 
-    with open(args.write, "rb") as file:
-        firmware = file.read()
     boot.mass_erase(supported)
     print("erased")
     for offset in range(0, len(firmware), 256):

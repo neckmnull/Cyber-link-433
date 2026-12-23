@@ -1,5 +1,0 @@
-dependencies:
-  idf: ">=5.4"
-  u8g2:
-    git: https://github.com/olikraus/u8g2.git
-    version: 12acfe1ee0369e3dc9783046710c6e741443f61c
