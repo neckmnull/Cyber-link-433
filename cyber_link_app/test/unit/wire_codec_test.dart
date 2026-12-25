@@ -44,6 +44,26 @@ void main() {
     expect(joined, text);
   });
 
+  test('splitText keeps ZWJ emoji and regional flags intact', () {
+    const family = '👨‍👩‍👧‍👦';
+    final familyParts = splitText('${'a' * 140}$family ok', 160);
+    expect(familyParts, hasLength(2));
+    for (final part in familyParts) {
+      expect(utf8.encode(part).length, lessThanOrEqualTo(160));
+    }
+    expect(familyParts[1], contains(family));
+    expect(familyParts[0], isNot(contains('👨')));
+
+    const kzFlag = '🇰🇿';
+    final flagParts = splitText('${'a' * 146}$kzFlag ok ok ok', 160);
+    expect(flagParts, hasLength(2));
+    for (final part in flagParts) {
+      expect(utf8.encode(part).length, lessThanOrEqualTo(160));
+    }
+    expect(flagParts[1], contains(kzFlag));
+    expect(flagParts[0], isNot(contains('\u{1F1F0}')));
+  });
+
   test(
     'malformed and mutated radio payloads never crash or invent coordinates',
     () {

@@ -113,6 +113,9 @@ STUB void MX_SPI1_Init(void) {}
 STUB void MX_I2C2_Init(void) {}
 STUB void MX_USB_DEVICE_Init(void) {}
 STUB void usb_printf(const char* f UNUSED, ...) {}
+#define SysTick_IRQn (-1)
+#define USBD_STATE_CONFIGURED 3
+typedef struct { int dev_state; void* pClassData; } USBD_HandleTypeDef;
 typedef struct { uint32_t period; } TIM_HandleTypeDef;
 extern TIM_HandleTypeDef htim2;
 #define TIM_CHANNEL_2 4
@@ -132,17 +135,21 @@ STUB void gpio_led_tx_off(void) {}
 /* ---------------------------------------------------------------- u8g2 */
 typedef struct { int unused; } u8g2_t;
 typedef struct { int unused; } u8x8_t;
-enum { U8X8_MSG_BYTE_START_TRANSFER, U8X8_MSG_BYTE_SEND, U8X8_MSG_BYTE_END_TRANSFER, U8X8_MSG_DELAY_MILLI, U8G2_R0 };
+enum { U8X8_MSG_BYTE_START_TRANSFER, U8X8_MSG_BYTE_SEND, U8X8_MSG_BYTE_END_TRANSFER, U8X8_MSG_DELAY_MILLI, U8G2_R1, U8G2_DRAW_ALL };
 typedef uint8_t (*sim_u8x8_cb)(u8x8_t*, uint8_t, uint8_t, void*);
-static const uint8_t u8g2_font_profont12_mf[1] = {0};
 STUB void u8g2_Setup_ssd1306_i2c_128x64_noname_f(u8g2_t* s UNUSED, int r UNUSED, sim_u8x8_cb a UNUSED,
                                                  sim_u8x8_cb b UNUSED) {}
 STUB void u8g2_InitDisplay(u8g2_t* s UNUSED) {}
 STUB void u8g2_SetPowerSave(u8g2_t* s UNUSED, int on UNUSED) {}
 STUB void u8g2_ClearBuffer(u8g2_t* s UNUSED) {}
 STUB void u8g2_SendBuffer(u8g2_t* s UNUSED) {}
-STUB void u8g2_SetFont(u8g2_t* s UNUSED, const uint8_t* f UNUSED) {}
-STUB void u8g2_DrawStr(u8g2_t* s UNUSED, int x UNUSED, int y UNUSED, const char* t UNUSED) {}
+STUB void u8g2_SetDrawColor(u8g2_t* s UNUSED, uint8_t c UNUSED) {}
+STUB void u8g2_DrawBox(u8g2_t* s UNUSED, int x UNUSED, int y UNUSED, int w UNUSED, int h UNUSED) {}
+STUB void u8g2_DrawRFrame(u8g2_t* s UNUSED, int x UNUSED, int y UNUSED, int w UNUSED, int h UNUSED, int r UNUSED) {}
+STUB void u8g2_DrawRBox(u8g2_t* s UNUSED, int x UNUSED, int y UNUSED, int w UNUSED, int h UNUSED, int r UNUSED) {}
+STUB void u8g2_DrawXBM(u8g2_t* s UNUSED, int x UNUSED, int y UNUSED, int w UNUSED, int h UNUSED, const uint8_t* b UNUSED) {}
+STUB void u8g2_SetBitmapMode(u8g2_t* s UNUSED, uint8_t m UNUSED) {}
+STUB void u8g2_DrawDisc(u8g2_t* s UNUSED, int x UNUSED, int y UNUSED, int r UNUSED, int o UNUSED) {}
 
 /* ---------------------------------------------------------------- SX126x driver */
 typedef uint16_t sx126x_irq_mask_t;

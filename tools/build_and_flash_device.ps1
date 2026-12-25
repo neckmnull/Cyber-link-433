@@ -3,28 +3,32 @@
     Turnkey builder, verifier, and flasher for Cyber-Link 433 (ESP32-C6 + E22-400MBH-SC).
 .DESCRIPTION
     Handles Windows Cyrillic workspace paths automatically by staging to an ASCII build tree
-    (default: C:\esp\work\CyberLink_Build), compiles ESP32-C6 Node 1, ESP32-C6 Node 2,
-    STM32F103 BLACK RADIO POD (E22-400MBH-SC), and the in-circuit ESP32-C6 UART bridge,
+    (default: C:\esp\work\CyberLink_Build), compiles the ESP32-C6 firmware (the same
+    for every radio), STM32F103 BLACK RADIO POD (E22-400MBH-SC), and the in-circuit ESP32-C6 UART bridge,
     copies flash-ready outputs to dist\firmware\, and flashes over USB-C COM ports.
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action test
     powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action build-all
-    powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node1 -Variant demo_lab -Port COM3
-    powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node1 -Variant release -Port COM3
-    powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node2 -Variant demo_lab -Port COM4
+    powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash -Variant demo_lab -Port COM3
+    powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash -Variant release -Port COM3
     powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-stm32-via-c6 -Port COM3
 #>
 param(
-    [ValidateSet("test", "build-all", "build-c6", "build-stm32", "build-bridge", "flash-node1", "flash-node2", "flash-stm32-via-c6")]
+    [ValidateSet("test", "build-all", "build-c6", "build-stm32", "build-bridge", "flash", "flash-stm32-via-c6")]
     [string]$Action = "build-all",
     [string]$Port = "",
-    [ValidateSet("dev", "staging", "release")]
+    [ValidateSet("dev", "release")]
     [string]$Profile = "dev",
     [ValidateSet("demo_lab", "release")]
     [string]$Variant = "demo_lab",
+    # flash only: the number of this radio, 1 to 9999, its address on air. Without it a radio keeps its number and a
+    # new one gets the next free one, see tools\radio_number.py.
+    [int]$Number = 0,
     # Release builds only: encrypts the key storage. The first start burns one eFuse key block of the
     # chip, which cannot be undone.
     [switch]$EncryptStorage,
+    # flash-stm32-via-c6 only: takes the read protection off a new board, which erases the firmware of EBYTE for good.
+    [switch]$UnprotectStm32,
     [string]$StageDir = "C:\esp\work\CyberLink_Build",
     [string]$IdfEnv = "C:\esp\idf-env.ps1",
     [string]$ArmToolchainBin = "C:\stm32\toolchain\xpack-arm-none-eabi-gcc-15.2.1-1.1\bin",
@@ -36,8 +40,12 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $DistRoot = Join-Path $RepoRoot "dist\firmware"
 
 # -Profile belongs to building. Ignoring it here would silently flash the lab firmware.
-if ($Action -like "flash-node*" -and $PSBoundParameters.ContainsKey("Profile")) {
+if ($Action -eq "flash" -and $PSBoundParameters.ContainsKey("Profile")) {
     throw "Use -Variant demo_lab or -Variant release to choose what to flash, not -Profile"
+}
+
+if ($Number -and $Action -ne "flash") {
+    throw "-Number belongs to -Action flash"
 }
 
 function Invoke-Checked {
@@ -56,30 +64,22 @@ function Copy-TreeRobocopy {
     if ($LASTEXITCODE -ge 8) {
         throw "robocopy failed ($LASTEXITCODE): $Src -> $Dst"
     }
+    # A file changed while the last build was running would look built already; ccache keeps this quick.
+    $now = Get-Date
+    Get-ChildItem -Path $Dst -Recurse -File | ForEach-Object { $_.LastWriteTime = $now }
     $global:LASTEXITCODE = 0
 }
 
 function Sync-StageTree {
     Write-Host "`n=== Staging ASCII build workspace -> $StageDir ===" -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
-    foreach ($f in @("CMakeLists.txt", "dependencies.lock", "sdkconfig.defaults", "sdkconfig.c6.defaults")) {
+    foreach ($f in @("CMakeLists.txt", "sdkconfig.defaults")) {
         $srcFile = Join-Path $RepoRoot $f
         if (Test-Path $srcFile) { Copy-Item -Force $srcFile (Join-Path $StageDir $f) }
     }
     Copy-TreeRobocopy (Join-Path $RepoRoot "config") (Join-Path $StageDir "config")
     Copy-TreeRobocopy (Join-Path $RepoRoot "firmware") (Join-Path $StageDir "firmware")
     Copy-TreeRobocopy (Join-Path $RepoRoot "tools\esp_uart_bridge") (Join-Path $StageDir "tools\esp_uart_bridge")
-
-    # Reuse cached managed_components (u8g2) if present so builds work offline and fast.
-    $stageManaged = Join-Path $StageDir "managed_components"
-    if (-not (Test-Path $stageManaged)) {
-        foreach ($cand in @((Join-Path $RepoRoot "managed_components"), "C:\esp\work\StealthMesh\managed_components")) {
-            if (Test-Path $cand) {
-                Copy-TreeRobocopy $cand $stageManaged
-                break
-            }
-        }
-    }
 }
 
 function Enter-EspIdfEnv {
@@ -111,7 +111,6 @@ function Run-HostTests {
     Push-Location $RepoRoot
     try {
         Invoke-Checked "Phase 0 manifest & security tests" { python -B -m unittest discover -s tests -v }
-        Invoke-Checked "Build config compile guards" { python -B tools\test_build_config.py }
         Invoke-Checked "C++ crypto, tamper, pod HAL, battery & EC11 UI tests" { python -B tools\test_protocol.py }
         Invoke-Checked "Two complete radios on this computer" { python -B tools\test_two_radios.py }
         Invoke-Checked "Secret leak scan" { python -B tools\check_secrets.py }
@@ -150,36 +149,20 @@ function Build-Stm32Pod {
     }
 }
 
-function Build-C6Node {
-    param(
-        [int]$NodeId,
-        [string]$BuildProfile = $Profile,
-        [string]$OutSubdir = ""
-    )
-    $tag = if ([string]::IsNullOrWhiteSpace($OutSubdir)) { "node$NodeId" } else { "${OutSubdir}_node$NodeId" }
+function Build-C6 {
+    param([string]$BuildProfile)
+    $tag = if ($BuildProfile -eq "release") { "release" } else { "demo_lab" }
     $bldRel = "build/$tag"
     $bldAbs = Join-Path $StageDir "build\$tag"
-    New-Item -ItemType Directory -Force -Path $bldAbs | Out-Null
-    $cfgSrc = Join-Path $StageDir "config\sdkconfig.c6_node$NodeId"
-    Copy-Item -Force $cfgSrc (Join-Path $bldAbs "sdkconfig")
-    # The copy keeps the old date, and then a change in sdkconfig.c6.defaults would not reach the build.
-    (Get-Item (Join-Path $bldAbs "sdkconfig")).LastWriteTime = Get-Date
-    if ($BuildProfile -eq "release") {
-        # Release compile guard forbids TAMPER_LAB_MODE=y.
-        (Get-Content (Join-Path $bldAbs "sdkconfig")) -replace 'CONFIG_STEALTHMESH_TAMPER_LAB_MODE=y', '# CONFIG_STEALTHMESH_TAMPER_LAB_MODE is not set' |
-            Set-Content -Encoding ascii (Join-Path $bldAbs "sdkconfig")
-        if ($EncryptStorage) {
-            Get-Content (Join-Path $StageDir "config\sdkconfig.encrypted_storage") |
-                Add-Content -Encoding ascii (Join-Path $bldAbs "sdkconfig")
-        }
-    }
+    # An old configuration would hide changes in sdkconfig.defaults.
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $bldAbs "sdkconfig")
+    $encrypt = if ($EncryptStorage -and $BuildProfile -eq "release") { "ON" } else { "OFF" }
     Push-Location $StageDir
     try {
-        Invoke-Checked "Build ESP32-C6 RED CORE Node #$NodeId ($BuildProfile -> $tag)" {
-            idf.py -B $bldRel -DIDF_TARGET=esp32c6 "-DSTEALTHMESH_PROFILE=$BuildProfile" build
+        Invoke-Checked "Build ESP32-C6 RED CORE ($BuildProfile -> $tag)" {
+            idf.py -B $bldRel "-DSTEALTHMESH_PROFILE=$BuildProfile" "-DSTEALTHMESH_ENCRYPT_STORAGE=$encrypt" build
         }
-        $destRel = if ([string]::IsNullOrWhiteSpace($OutSubdir)) { "node$NodeId" } else { "$OutSubdir\node$NodeId" }
-        Copy-FlashArtifacts $bldAbs $destRel "stealthmesh.bin"
+        Copy-FlashArtifacts $bldAbs $tag "stealthmesh.bin"
     } finally {
         Pop-Location
     }
@@ -187,10 +170,8 @@ function Build-C6Node {
 
 function Write-FirmwareManifest {
     $entries = @(
-        @{ id = "demo_lab_node1"; target = "esp32c6"; profile = "dev"; tamper_lab_mode = $true; path = "demo_lab/node1/stealthmesh.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node1 -Variant demo_lab -Port COM3" },
-        @{ id = "demo_lab_node2"; target = "esp32c6"; profile = "dev"; tamper_lab_mode = $true; path = "demo_lab/node2/stealthmesh.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node2 -Variant demo_lab -Port COM4" },
-        @{ id = "release_node1"; target = "esp32c6"; profile = "release"; tamper_lab_mode = $false; path = "release/node1/stealthmesh.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node1 -Variant release -Port COM3" },
-        @{ id = "release_node2"; target = "esp32c6"; profile = "release"; tamper_lab_mode = $false; path = "release/node2/stealthmesh.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-node2 -Variant release -Port COM4" },
+        @{ id = "demo_lab"; target = "esp32c6"; profile = "dev"; tamper_lab_mode = $true; path = "demo_lab/stealthmesh.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash -Variant demo_lab -Port COM3" },
+        @{ id = "release"; target = "esp32c6"; profile = "release"; tamper_lab_mode = $false; path = "release/stealthmesh.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash -Variant release -Port COM3" },
         @{ id = "stm32_pod"; target = "stm32f103c8"; profile = "release"; tamper_lab_mode = $false; path = "stm32_pod/e22_bridge.bin"; flash = "powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action flash-stm32-via-c6 -Port COM3" },
         @{ id = "esp_uart_bridge"; target = "esp32c6"; profile = "utility"; tamper_lab_mode = $false; path = "esp_uart_bridge/esp_uart_bridge.bin"; flash = "Used automatically by flash-stm32-via-c6" }
     )
@@ -220,19 +201,6 @@ function Write-FirmwareManifest {
     Write-Host "Wrote firmware manifest -> $manifestPath ($($artifacts.Count) artifacts)" -ForegroundColor Green
 }
 
-function Build-C6BaselineAndC3Release {
-    Push-Location $StageDir
-    try {
-        # An old configuration would hide changes in sdkconfig.c6.defaults.
-        Remove-Item -Force -ErrorAction SilentlyContinue "build\c6_baseline\sdkconfig"
-        Invoke-Checked "CI smoke check: ESP32-C6 fail-closed baseline" {
-            idf.py -B build/c6_baseline -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
-        }
-    } finally {
-        Pop-Location
-    }
-}
-
 function Build-EspUartBridge {
     $bridgeSrc = Join-Path $StageDir "tools\esp_uart_bridge"
     $bridgeBld = Join-Path $StageDir "build\esp_uart_bridge"
@@ -248,7 +216,7 @@ function Build-EspUartBridge {
 }
 
 function Flash-DistFolder {
-    param([string]$TargetName)
+    param([string]$TargetName, [switch]$WithNumber)
     if ([string]::IsNullOrWhiteSpace($Port)) {
         throw "Specify -Port COMx (available ports: $([System.IO.Ports.SerialPort]::GetPortNames() -join ', '))"
     }
@@ -257,10 +225,18 @@ function Flash-DistFolder {
         throw "Prebuilt firmware missing in $dir. Run with -Action build-all first."
     }
     Enter-EspIdfEnv
+    $extra = @()
+    if ($WithNumber) {
+        $sector = Join-Path ([System.IO.Path]::GetTempPath()) "radio_number.bin"
+        Invoke-Checked "Number of the radio on $Port" {
+            python -B (Join-Path $RepoRoot "tools\radio_number.py") $Port $sector $Number
+        }
+        $extra = @("0xf000", $sector)
+    }
     Push-Location $dir
     try {
         Invoke-Checked "Flash $TargetName to $Port" {
-            python -m esptool --chip esp32c6 -p $Port -b 460800 --before default_reset --after hard_reset write_flash "@flash_args"
+            python -m esptool --chip esp32c6 -p $Port -b 460800 --before default_reset --after hard_reset write_flash "@flash_args" @extra
         }
     } finally {
         Pop-Location
@@ -278,9 +254,7 @@ switch ($Action) {
     "build-c6" {
         Sync-StageTree
         Enter-EspIdfEnv
-        $sub = if ($Profile -eq "release") { "release" } else { "demo_lab" }
-        Build-C6Node -NodeId 1 -BuildProfile $Profile -OutSubdir $sub
-        Build-C6Node -NodeId 2 -BuildProfile $Profile -OutSubdir $sub
+        Build-C6 $Profile
         Write-FirmwareManifest
     }
     "build-bridge" {
@@ -293,26 +267,16 @@ switch ($Action) {
         Sync-StageTree
         Build-Stm32Pod
         Enter-EspIdfEnv
-        Build-C6Node -NodeId 1 -BuildProfile "dev" -OutSubdir "demo_lab"
-        Build-C6Node -NodeId 2 -BuildProfile "dev" -OutSubdir "demo_lab"
-        Build-C6Node -NodeId 1 -BuildProfile "release" -OutSubdir "release"
-        Build-C6Node -NodeId 2 -BuildProfile "release" -OutSubdir "release"
-        # Keep top-level dist\firmware\node1 & node2 synced to demo_lab for backward compatibility.
-        Copy-TreeRobocopy (Join-Path $DistRoot "demo_lab\node1") (Join-Path $DistRoot "node1")
-        Copy-TreeRobocopy (Join-Path $DistRoot "demo_lab\node2") (Join-Path $DistRoot "node2")
+        Build-C6 "dev"
+        Build-C6 "release"
         Build-EspUartBridge
-        Build-C6BaselineAndC3Release
         Invoke-Checked "Dictionary for the microSD card" { python -B (Join-Path $RepoRoot "tools\make_word_book.py") }
         Write-FirmwareManifest
         Write-Host "`nALL FIRMWARE BINARIES BUILT AND EXPORTED TO: $DistRoot" -ForegroundColor Green
     }
-    "flash-node1" {
-        Flash-DistFolder "$Variant\node1"
-        Write-Host "`nNode #1 ($Variant) flashed! Open monitor: python -m serial.tools.miniterm $Port 115200" -ForegroundColor Green
-    }
-    "flash-node2" {
-        Flash-DistFolder "$Variant\node2"
-        Write-Host "`nNode #2 ($Variant) flashed! Open monitor: python -m serial.tools.miniterm $Port 115200" -ForegroundColor Green
+    "flash" {
+        Flash-DistFolder $Variant -WithNumber
+        Write-Host "`nRadio flashed ($Variant)! Open monitor: python -m serial.tools.miniterm $Port 115200" -ForegroundColor Green
     }
     "flash-stm32-via-c6" {
         $stmBin = Join-Path $DistRoot "stm32_pod\e22_bridge.bin"
@@ -322,14 +286,15 @@ switch ($Action) {
         Flash-DistFolder "esp_uart_bridge"
         Write-Host "`n[STEP 2] Flip MTS-202 ON, hold STM32 BOOT0=3.3V while powering E22-400MBH-SC, then press Enter..." -ForegroundColor Yellow
         Read-Host | Out-Null
+        $unprotect = if ($UnprotectStm32) { @("--unprotect") } else { @() }
         Push-Location $RepoRoot
         try {
             Invoke-Checked "Flash STM32F103 via ESP32-C6 UART1 bridge on $Port" {
-                python tools\stm32_uart_flash.py $Port --backup "dist\firmware\stm32_pod\stock_backup_$(Get-Date -Format yyyyMMdd_HHmmss).bin" --write $stmBin
+                python tools\stm32_uart_flash.py $Port --backup "dist\firmware\stm32_pod\stock_backup_$(Get-Date -Format yyyyMMdd_HHmmss).bin" --write $stmBin @unprotect
             }
         } finally {
             Pop-Location
         }
-        Write-Host "`nSTM32 flashed! Remove BOOT0 jumper, power-cycle E22, then flash Node 1 or Node 2 back into ESP32-C6." -ForegroundColor Green
+        Write-Host "`nSTM32 flashed! Remove BOOT0 jumper, power-cycle E22, then flash the radio firmware back into ESP32-C6." -ForegroundColor Green
     }
 }

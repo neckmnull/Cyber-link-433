@@ -18,6 +18,12 @@ struct ChatEntry {
     bool saved = false;       // the card has this status too
     bool old = false;         // from before the radio was switched on
     bool open = false;        // went on air without encryption, in the callsign mode
+    bool group = false;
+    uint8_t got = 0, of = 0;  // how many members have confirmed our text
+    std::string who = {};     // the member that has sent it, "" for our own
+    uint32_t at_ms = 0;       // local time when sent or received
+    uint8_t hops = 0;         // relay count reported by the pod
+    uint8_t pages = 0;        // on the screen of the radio, 0: not counted yet
     bool beacon() const { return status == "sos" || status == "sos_tx"; }
 };
 
@@ -115,8 +121,10 @@ struct Beacon {
     uint32_t sent = 0;
     uint32_t next = 0;
     std::string message;
-    uint32_t last[2]{};
-    bool seen[2]{};
+    struct {
+        std::string text;
+        uint32_t at = 0;
+    } heard[4];
 
     static bool valid(const std::string& msg) { return msg.size() <= 96 && valid_utf8(msg, true); }
     void set(bool on, const std::string& msg, uint32_t now) {
@@ -128,12 +136,17 @@ struct Beacon {
             next = now;
         }
     }
-    bool receive(uint8_t sender, const std::string& msg, uint32_t now) {
-        if (sender < 1 || sender > 2 || msg.empty() || !valid(msg)) return false;
-        const unsigned i = sender - 1;
-        if (seen[i] && now - last[i] < 15000) return false;
-        last[i] = now;
-        seen[i] = true;
+    // One call comes at two speeds and by several ways; another text is another radio in need.
+    bool receive(const std::string& msg, uint32_t now) {
+        if (msg.empty() || !valid(msg)) return false;
+        auto* place = static_cast<decltype(&heard[0])>(nullptr);
+        for (auto& h : heard) {
+            const bool over = h.text.empty() || now - h.at >= 15000;
+            if (!over && h.text == msg) return false;
+            if (over) place = &h;
+        }
+        if (!place) return false;
+        *place = {msg, now};
         return true;
     }
     bool transmitted() {

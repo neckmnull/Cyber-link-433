@@ -240,6 +240,10 @@ private:
 // "1a2b-3c4d-5e6f-7a8b": hash of a radio's long-term public key.
 std::string key_fingerprint(const Key32& static_pub);
 
+// Which side of its pair a radio is, 1 or 2. Both find the same from their long-term keys, so all radios
+// have the same firmware.
+uint8_t side_of(const Key32& own_pub, const Key32& peer_pub);
+
 // ============================================================================
 // ResumeSession: new session keys after a reboot, without comparing a code again
 //   Both sides know each other's long-term key from the first pairing. They exchange fresh
@@ -255,8 +259,7 @@ public:
     ~ResumeSession();
 
     // Remembers who to talk to. Nothing is sent until begin() or a packet from the peer.
-    void configure(uint8_t self_id, uint8_t peer_id, const Key32& self_static_priv,
-                   const Key32& peer_static_pub);
+    void configure(const Key32& self_static_priv, const Key32& peer_static_pub);
     void clear();
     bool configured() const { return configured_; }
 
@@ -317,8 +320,7 @@ public:
 
     // Starts a fresh contactless pairing run using 48 bytes of TRNG entropy.
     // Returns initial PairPacket frames (fragmented to max_payload_bytes) to send.
-    std::vector<std::vector<uint8_t>> start(uint8_t self_id, uint8_t peer_id,
-                                            PairingMedium medium, const Key32& self_static_priv,
+    std::vector<std::vector<uint8_t>> start(PairingMedium medium, const Key32& self_static_priv,
                                             const uint8_t entropy48[48], size_t max_payload_bytes = 220);
 
     // Feeds an incoming PairPacket (with RSSI for proximity gate).

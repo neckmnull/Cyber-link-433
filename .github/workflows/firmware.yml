@@ -1,4 +1,4 @@
-name: Phase 0 firmware baseline
+name: Cyber-Link firmware
 on:
   push:
   pull_request:
@@ -16,8 +16,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m unittest discover -s tests -v
-      - run: python tools/test_build_config.py
-        if: ${{ !cancelled() }}
       - run: python tools/test_protocol.py
         if: ${{ !cancelled() }}
       - run: python tools/test_two_radios.py
@@ -32,62 +30,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [dev, staging, release]
+        profile: [dev, release]
     steps:
       - uses: actions/checkout@v4
-      - name: Build native ESP-IDF profile
+      - name: Build the firmware of a radio
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
           idf.py -B build/${{ matrix.profile }} -DSTEALTHMESH_PROFILE=${{ matrix.profile }} build
-  c6-build:
-    runs-on: ubuntu-22.04
-    container: espressif/idf:v5.4.1
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build ESP32-C6 transport target with safe defaults
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          idf.py -B build/c6 -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
-  c6-chat-build:
-    runs-on: ubuntu-22.04
-    container: espressif/idf:v5.4.1
-    strategy:
-      fail-fast: false
-      matrix:
-        node: [1, 2]
-        profile: [dev, release]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build the chat firmware of one radio
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          mkdir -p build/node${{ matrix.node }}
-          cp config/sdkconfig.c6_node${{ matrix.node }} build/node${{ matrix.node }}/sdkconfig
-          if [ "${{ matrix.profile }}" = release ]; then
-            sed -i '/TAMPER_LAB_MODE/d' build/node${{ matrix.node }}/sdkconfig
-            echo '# CONFIG_STEALTHMESH_TAMPER_LAB_MODE is not set' >> build/node${{ matrix.node }}/sdkconfig
-          fi
-          idf.py -B build/node${{ matrix.node }} -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=${{ matrix.profile }} build
-  legacy-build:
-    runs-on: ubuntu-22.04
-    container: espressif/idf:v5.4.1
-    steps:
-      - uses: actions/checkout@v4
-      - name: Compile opt-in path with synthetic CI-only configuration
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          trap 'rm -f firmware/config/secrets.h' EXIT
-          printf '%s\n' '#define STEALTHMESH_ENABLE_LEGACY 1' \
-            '#define CYBER_LINK_433_MASTER_PASS "ci-only-never-provision-on-device"' \
-            '#define STEALTHMESH_WIFI_PASS "ci-only-not-for-deployment"' > firmware/config/secrets.h
-          idf.py -B build/legacy -DSTEALTHMESH_PROFILE=dev build
-          if idf.py -B build/release-reject -DSTEALTHMESH_PROFILE=release build > release-reject.log 2>&1; then
-            echo 'ERROR: release accepted unsafe legacy configuration'
-            exit 1
-          fi
-          cat release-reject.log
-          grep -F 'Unsafe legacy radio and HTTP service are forbidden in release profile' release-reject.log

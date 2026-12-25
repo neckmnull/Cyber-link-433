@@ -29,7 +29,10 @@ enum class EnvelopeKind : uint8_t {
     PodSound = 0xE8,
     PodRelay = 0xE9,
     PodTaken = 0xEA,
-    PodAddress = 0xEB
+    PodAddress = 0xEB,
+    Group = 0xED, // for several radios at once, see group.h
+    PodRear = 0xEE,
+    Hail = 0xEF // to the radio with this number, see people.h
 };
 
 constexpr size_t min_mtu = 32;
@@ -57,6 +60,9 @@ struct PodCaps {
     uint8_t hops = 0;     // how many radios sent on the last packet
     uint8_t load = 0;     // how crowded the air is, 0..7
     uint16_t relayed = 0; // how many packets of others it has sent on
+    bool groups = false;  // knows that packets of a group are for everybody
+    bool rear = false;    // has the screen on the back
+    bool hails = false;   // finds a radio by its number
     bool mesh() const { return discovered && (flags & caps_flag_mesh) != 0; }
 };
 
@@ -97,6 +103,9 @@ public:
     std::vector<uint8_t> build_pod_taken(const OpaquePacket& packet) const;
     // By this number other pods find the way to us; our packets may pass up to `limit` of them.
     std::vector<uint8_t> build_pod_address(uint16_t address, uint8_t limit) const;
+
+    // For the screen on the back, 255 = unknown.
+    std::vector<uint8_t> build_pod_rear(uint8_t percent, uint8_t queue, uint8_t unread) const;
 
     // Encodes an opaque ciphertext/pairing packet into wire bytes for UART1 Radio Bay.
     bool encode_tx(const OpaquePacket& packet, std::vector<uint8_t>& wire_out) const;

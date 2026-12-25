@@ -4,6 +4,10 @@
 #include <string>
 #include <vector>
 
+#include "menu.h"
+#include "people.h"
+#include "security_core.h"
+
 namespace peripherals {
 
 // Gray-code quadrature decoder for EC11 rotary encoder (immune to contact bounce).
@@ -34,6 +38,20 @@ private:
     bool long_fired_ = false;
     uint32_t last_change_ms_ = 0;
     uint32_t pressed_at_ms_ = 0;
+};
+
+// A radio without the knob has only BOOT: the length of a press chooses what happens when it is released.
+class OneButton {
+public:
+    enum class Step : uint8_t { None, Next, Ok, Back, Hold };
+    Step update(bool pressed, uint32_t now_ms); // on release
+    Step held() const { return held_; }         // what a release would do now
+    static constexpr uint32_t ok_ms = 400, back_ms = 1200, hold_ms = 2500;
+
+private:
+    bool down_ = false;
+    uint32_t since_ = 0;
+    Step held_ = Step::None;
 };
 
 enum class AlertKind : uint8_t {
@@ -89,7 +107,6 @@ public:
     static uint8_t percent_from_mv(int vbat_mv);
     BatteryReading update(int adc_pin_mv, bool chrg_active_low);
     const BatteryReading& last() const { return last_; }
-    static std::string format_header_line(uint8_t node_id, const BatteryReading& reading);
 
 private:
     bool initialized_ = false;
@@ -98,23 +115,22 @@ private:
     BatteryReading last_{};
 };
 
-enum class UiVaultState : uint8_t {
-    Uninitialized = 0,
-    Locked = 1,
-    Armed = 2,
-    DecoyMode = 3,
-    Zeroized = 4
-};
+using UiVaultState = security::VaultState;
 
 struct UiContext {
     UiVaultState vault_state = UiVaultState::Uninitialized;
     bool waiting_sas = false;
-    std::string sas_code;
     bool e2ee_active = false;
-    bool wifi_ap_on = false;
-    bool stealth_silent = false;
-    bool range_far = false;
     bool sos = false;
+    std::string group;  // its name, "" without one
+    std::string invite; // the group that calls us
+    bool call = false;  // somebody wants to be our friend
+    chat::Search::State find = chat::Search::State::Idle;
+    std::string find_number;
+    std::string nick;   // our own
+    bool mitm = false; // the alarm is on the screen
+    int read_total = 0; // texts that can be read
+    int (*pages_of)(int text) = nullptr; // 0: the newest
     uint32_t now_ms = 0;
 };
 
@@ -134,26 +150,58 @@ struct UiAction {
         Lock,
         ShowQr,
         ToggleRange,
-        ToggleSos
+        ToggleSos,
+        ToggleTarget,
+        AcceptGroup,
+        DeclineGroup,
+        SetNick,
+        Find,
+        CloseFind,
+        CallFound,
+        AcceptCall,
+        DeclineCall
     };
     Kind kind = Kind::None;
     std::string arg1;
     std::string arg2;
 };
 
-// Standalone EC11 + PAIR handheld controller for 1.47" ST7789 LCD (<= 28 UTF-8 chars per line):
-// supports boot PIN provisioning, masked unlock, SAS verification, tactical quick messages,
-// rotary Cyrillic/ASCII text composer, pairing, Wi-Fi Web Chat toggle, and Radio Pod hot-swap.
+// What the knob EC11 and the button PAIR do on every screen: codes, comparing the digits, phrases, writing and reading
+// texts, the menu. It only decides; chat_app.cpp acts and screen_view.cpp draws.
 class HandheldUi {
 public:
     UiAction step(const UiContext& ctx, int8_t enc_delta,
                   ButtonEvent enc_sw, ButtonEvent pair_btn);
-    std::string footer_line(const UiContext& ctx) const;
     bool confirming_sos() const { return confirm_sos_; }
+    uint16_t sos_confirm_left_ms(uint32_t now_ms) const;
     bool is_composing() const { return composing_; }
+    bool naming() const { return naming_; } // the text is our nick
+    bool dialing() const { return dialing_; }
+    const std::string& dialed() const { return dialed_; }
+    int pin_stage() const { return pin_stage_; }
+    int pin_entered_count() const;
+    char pin_wheel_char() const;
+    bool pin_same_error() const { return pin_same_; }
+    int menu_index() const { return menu_idx_; }
+    bool reading() const { return reading_; }
+    bool wants_texts() const { return reading_ || menu_idx_ == menu::Read; }
+    int read_at() const { return read_at_; } // 0: the newest text
+    int read_page() const { return read_page_; }
+    void text_added() { if (reading_) ++read_at_; }
+    void sent(); // the text has gone, until then it stays in the editor
+    // For a radio with one button: the word for what a release would do.
+    const char* hint(const UiContext& ctx, OneButton::Step step) const;
+    bool can_go_back(const UiContext& ctx) const {
+        return ctx.waiting_sas || !ctx.invite.empty() || ctx.call || composing_ || reading_ || dialing_ || ctx.find != chat::Search::State::Idle || ctx.mitm;
+    }
+    const std::string& compose_text() const { return compose_buf_; }
+    int compose_index() const { return compose_idx_; }
     void reset_pin_entry();
 
 private:
+    UiAction enter_pin(bool setup, int8_t enc_delta, ButtonEvent enc_sw, ButtonEvent pair_btn);
+    UiAction dial(int8_t enc_delta, ButtonEvent enc_sw, ButtonEvent pair_btn);
+    UiAction text_done();
     bool confirm_sos_ = false;
     uint32_t sos_prompt_ms_ = 0;
     UiVaultState prev_vault_state_ = UiVaultState::Uninitialized;
@@ -162,11 +210,15 @@ private:
     int pin_wheel_idx_ = 0;
     std::string pin1_;
     std::string pin2_;
-    std::string pin_error_;
-    int menu_idx_ = 7; // Default to "[Спарить 2.4 ГГц]" right after unlock before E2EE is active
-    bool composing_ = false;
+    bool pin_same_ = false; // the second PIN was the same as the first
+    int menu_idx_ = menu::PairNear; // until there is a pair
+    bool composing_ = false, naming_ = false;
+    bool dialing_ = false; // the number of a radio to be found
+    std::string dialed_;
     int compose_idx_ = 1; // Starts on 'А'
     std::string compose_buf_;
+    bool reading_ = false;
+    int read_at_ = 0, read_page_ = 0;
 };
 
 #ifdef ESP_PLATFORM
@@ -181,6 +233,7 @@ void hw_apply_alert(const AlertOutput& out);
 void hw_poll_inputs(uint32_t now_ms, int8_t& enc_delta_out,
                     ButtonEvent& enc_sw_out, ButtonEvent& pair_btn_out);
 bool hw_is_charging();
+bool hw_pair_pressed();
 #endif
 
 } // namespace peripherals

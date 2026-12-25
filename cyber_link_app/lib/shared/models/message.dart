@@ -4,6 +4,7 @@ import '../../core/backend/field_codec.dart';
 enum MessageStatus {
   queued,
   transmitting,
+  partial,
   delivered,
   failed,
   received,
@@ -14,21 +15,28 @@ extension MessageStatusX on MessageStatus {
   String get label => switch (this) {
     MessageStatus.queued => 'В очереди',
     MessageStatus.transmitting => 'Передаётся',
+    MessageStatus.partial => 'Дошло не всем',
     MessageStatus.delivered => 'Доставлено',
     MessageStatus.failed => 'Не доставлено',
     MessageStatus.received => 'Получено',
     MessageStatus.unknown => 'Статус неизвестен',
   };
 
+  bool get canRetry =>
+      this == MessageStatus.failed ||
+      this == MessageStatus.unknown ||
+      this == MessageStatus.partial;
+
   String get explanation => switch (this) {
     MessageStatus.queued =>
       'Хранится в телефоне. Будет отправлено, когда рация освободится.',
     MessageStatus.transmitting =>
-      'Передано в эфир. Ожидается подтверждение второй рации.',
-    MessageStatus.delivered => 'Вторая рация подтвердила приём.',
+      'Передано в эфир. Ожидается подтверждение приёма.',
+    MessageStatus.partial => 'Не все участники группы подтвердили приём.',
+    MessageStatus.delivered => 'Приём подтверждён.',
     MessageStatus.received => 'Сообщение принято рацией.',
     MessageStatus.unknown => 'Рация не сообщила результат передачи.',
-    MessageStatus.failed => 'Вторая рация не подтвердила приём.',
+    MessageStatus.failed => 'Приём не подтверждён.',
   };
 }
 
@@ -54,6 +62,10 @@ class ChatMessage {
     this.nodeId = 0,
     this.old = false,
     this.open = false,
+    this.group = false,
+    this.who,
+    this.got,
+    this.of,
     this.quote,
     this.geo,
     this.ttlSeconds = 0,
@@ -70,7 +82,7 @@ class ChatMessage {
   final MessageStatus status;
   final bool incoming;
 
-  /// Number assigned by the radio; 0 until the radio accepts the message.
+  /// Number assigned by the radio (can be 0, e.g. the first group message).
   final int nodeId;
 
   /// Comes from the card of the radio: [createdAt] is not its time.
@@ -78,6 +90,18 @@ class ChatMessage {
 
   /// Sent on air in open text without encryption.
   final bool open;
+
+  /// True for group chat messages.
+  final bool group;
+
+  /// Author name for incoming group messages.
+  final String? who;
+
+  /// How many group members confirmed receipt; null when absent or invalid.
+  final int? got;
+
+  /// How many group members should confirm receipt; null when absent or invalid.
+  final int? of;
   final String? quote;
   final GeoPoint? geo;
   final int ttlSeconds;
@@ -104,16 +128,24 @@ class ChatMessage {
     String? error,
     int? nodeId,
     bool? open,
+    int? got,
+    int? of,
+    DateTime? createdAt,
+    bool clearCounts = false,
   }) => ChatMessage(
     id: id,
     wire: wire,
     text: text,
-    createdAt: createdAt,
+    createdAt: createdAt ?? this.createdAt,
     status: status,
     incoming: incoming,
     nodeId: nodeId ?? this.nodeId,
     old: old && status != MessageStatus.queued, // sent again now
     open: open ?? this.open,
+    group: group,
+    who: who,
+    got: clearCounts ? null : (got ?? this.got),
+    of: clearCounts ? null : (of ?? this.of),
     quote: quote,
     geo: geo,
     ttlSeconds: ttlSeconds,

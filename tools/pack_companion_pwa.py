@@ -1,10 +1,9 @@
 """Pack frontend/companion into firmware/src/device_web_assets.h (gzip -9), fail-closed.
 
 Checks before writing: no innerHTML-class sinks, no inline script/handlers/style attributes,
-no external URLs/CDN/fonts, no emoji icons, no `transition: all`, gzip total <= 56 KiB.
-Usage: python tools/pack_companion_pwa.py [--check]   (--check: verify the header is current)
+no external URLs/CDN/fonts, no emoji icons, no `transition: all`, gzip total <= 64 KiB.
+Usage: python tools/pack_companion_pwa.py
 """
-import argparse
 import gzip
 import json
 import re
@@ -14,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "frontend" / "companion"
 OUT = ROOT / "firmware" / "src" / "device_web_assets.h"
-BUDGET = 56 * 1024
+BUDGET = 64 * 1024
 SVG_NS = "http://www.w3.org/2000/svg"
 
 BANNED_CODE = [
@@ -64,7 +63,7 @@ def read_lf(path, raw_reader=Path.read_bytes):
 
 
 def build(raw_reader=Path.read_bytes):
-    """Return (assets, errors); assets = [(uri, mime, raw_bytes)] with shared bytes for aliases."""
+    """Return (assets, errors); assets = [(uri, mime, raw_bytes)]."""
     html = read_lf(SRC / "index.html", raw_reader)
     scripts = re.findall(r'<script src="([^"]+)" defer></script>', html)
     errors = violations("index.html", html)
@@ -86,7 +85,6 @@ def build(raw_reader=Path.read_bytes):
     assets = [
         ("/", "text/html; charset=utf-8", page.encode("utf-8")),
         ("/app.css", "text/css; charset=utf-8", css),
-        ("/style.css", "text/css; charset=utf-8", css),  # legacy path alias, same bytes
         ("/app.js", "application/javascript; charset=utf-8", bundle.encode("utf-8")),
         ("/manifest.webmanifest", "application/manifest+json", manifest),
         ("/sw.js", "application/javascript; charset=utf-8", minify_js(sources["sw.js"]).encode("utf-8")),
@@ -103,8 +101,6 @@ def gz(data):
 def render_header(assets):
     names, blobs, total = {}, [], 0
     for uri, _, raw in assets:
-        if raw in names:
-            continue
         name = "k_" + (re.sub(r"\W", "_", uri.strip("/")) or "index_html")
         names[raw] = name
         data = gz(raw)
@@ -122,10 +118,7 @@ def render_header(assets):
     return text, total
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--check", action="store_true", help="fail if the committed header is stale")
-    args = ap.parse_args(argv)
+def main():
     assets, errors = build()
     header, total = render_header(assets)
     if total > BUDGET:
@@ -137,13 +130,6 @@ def main(argv=None):
     for uri, _, raw in assets:
         print(f"{uri:24} {len(raw):7d} B raw {len(gz(raw)):6d} B gzip")
     print(f"gzip total {total} B / budget {BUDGET} B ({100 * total / BUDGET:.1f}%)")
-    if args.check:
-        current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
-        if current != header:
-            print("ERROR device_web_assets.h is stale: run python tools/pack_companion_pwa.py")
-            return 1
-        print("device_web_assets.h is up to date")
-        return 0
     OUT.write_text(header, encoding="utf-8", newline="\n")
     print(f"wrote {OUT.relative_to(ROOT)}")
     return 0

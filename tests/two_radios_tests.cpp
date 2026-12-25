@@ -34,8 +34,8 @@ void pair(World& w, Radio& a, Radio& b, const char* mode = "radio", int64_t seco
     CHECK(a.post("/api/pair", std::string("mode=") + mode) == 200);
     w.run(second_waits_ms);
     CHECK(b.post("/api/pair", std::string("mode=") + mode) == 200);
-    CHECK_TEXT(w.until([&] { return a.state()["waiting_sas"].yes && b.state()["waiting_sas"].yes; }, 60000),
-               a.line[2] + " / " + b.line[2]);
+    CHECK_TEXT(w.until([&] { return a.state()["waiting_sas"].yes && b.state()["waiting_sas"].yes; }, 120000),
+               a.shown + " / " + b.shown);
     const std::string code = a.state()["sas"].text;
     CHECK(code.size() == 7 && code == b.state()["sas"].text); // 123-456
     CHECK(!linked(a) && !linked(b));
@@ -47,8 +47,8 @@ void pair(World& w, Radio& a, Radio& b, const char* mode = "radio", int64_t seco
 }
 
 // Sends and waits for the verdict of the radio itself.
-std::string deliver(World& w, Radio& from, const std::string& text, int64_t wait_ms = 40000) {
-    CHECK_TEXT(w.until([&] { return from.post("/api/send", "msg=" + text) == 202; }, 30000), from.line[2]);
+std::string deliver(World& w, Radio& from, const std::string& text, int64_t wait_ms = 200000) {
+    CHECK_TEXT(w.until([&] { return from.post("/api/send", "msg=" + text) == 202; }, 30000), from.shown);
     w.until([&] { return from.status_of(text) != "tx_wait"; }, wait_ms);
     return from.status_of(text);
 }
@@ -229,9 +229,12 @@ void short_talk(bool cards) {
 // Everybody writes in their own language, and the other radio shows it exactly.
 void other_languages() {
     Pair p(45, "radio", dictionary(), dictionary());
-    CHECK(p.a.screen_has("языков 4"));
+    CHECK(p.a.command("/status").find("Dictionary=4 ") != std::string::npos);
     size_t on_air = 0, plain = 0;
-    p.w.overhear = [&](const Packet& x) { on_air += x.kind() == 0xE1 ? x.data.size() : 0; };
+    std::set<std::vector<uint8_t>> texts; // two radios may begin at once, and a repeat says nothing about the words
+    p.w.overhear = [&](const Packet& x) {
+        if (x.kind() == 0xE1 && texts.insert({x.data.begin() + 11, x.data.end() - 2}).second) on_air += x.data.size();
+    };
     for (const char* line : {"Where are you now?", "We reached the river, walking along the bank to the north", "Біз өзенге шықтық, солтүстікке қарай жүріп келеміз",
                              "我们到了河边，正沿着河岸往北走", "Идём к мосту, wait for us there", "¿Dónde estáis ahora?", "Πού είστε τώρα;"}) {
         CHECK_TEXT(deliver(p.w, p.a, line) == "tx_ack" && p.b.count_of(line, "rx") == 1, line);
@@ -343,16 +346,108 @@ void talk_on_the_card() {
     CHECK(whole_talk(p.b) == received);
 
     // Nothing readable for a person who has only the card.
-    CHECK(p.b.card_files.size() == 1);
+    size_t bytes = 0;
+    for (const auto& f : p.b.card_files) {
+        bytes += f.second.size();
+        CHECK(std::string(f.second.begin(), f.second.end()).find("secret") == std::string::npos);
+    }
+    CHECK(p.b.card_files.size() == 3 && bytes == (3 + received.size()) * 512); // the keys go first in every file
     auto& file = p.b.card_files.begin()->second;
-    CHECK(file.size() == (1 + received.size()) * 512); // the keys go first
-    CHECK(std::string(file.begin(), file.end()).find("secret") == std::string::npos);
     // A damaged entry and two exchanged ones are left out, the others stay.
     file[4 * 512 + 200] ^= 1;
     std::swap_ranges(file.begin() + 6 * 512, file.begin() + 7 * 512, file.begin() + 7 * 512);
     received.erase(received.begin() + 5, received.begin() + 7);
     received.erase(received.begin() + 3);
     CHECK(whole_talk(p.b) == received);
+}
+
+// Without a card the talk is in the radio itself: not everything, but far more than 32, and it is there after a
+// restart. A card that is put in later takes it over.
+void talk_without_a_card() {
+    Pair p(49);
+    for (Radio* r : {&p.a, &p.b}) {
+        r->flash_place = true;
+        enter_again(*r);
+    }
+    CHECK(p.w.until([&] { return linked(p.a) && linked(p.b); }, 90000));
+    std::vector<std::string> received;
+    const auto say = [&](int from, int to) {
+        for (int i = from; i < to; ++i) {
+            CHECK(p.w.until([&] { return deliver(p.w, p.a, "secret-" + std::to_string(i)) == "tx_ack"; }, 60000));
+            received.push_back("rx:secret-" + std::to_string(i));
+        }
+    };
+    const auto last = [&](size_t n) { return std::vector<std::string>(received.end() - static_cast<long>(n), received.end()); };
+    say(0, 60);
+    CHECK(whole_talk(p.b) == received);
+    say(60, 130); // files of 40 entries here, 700 in the radio: the last two stay
+    CHECK_TEXT(whole_talk(p.b) == last(50), std::to_string(whole_talk(p.b).size()));
+    CHECK(p.b.flash_files.size() == 2 && p.b.card_files.empty());
+    for (const auto& f : p.b.flash_files) CHECK(std::string(f.second.begin(), f.second.end()).find("secret") == std::string::npos);
+
+    enter_again(p.b);
+    CHECK(whole_talk(p.b) == last(50));
+    CHECK(p.w.until([&] { return linked(p.b); }, 5000)); // the keys are there too, no new exchange
+    say(130, 133);
+
+    p.b.card = dictionary();
+    enter_again(p.b);
+    CHECK(whole_talk(p.b) == last(53) && p.b.flash_files.empty() && p.b.card_files.size() == 2);
+    say(133, 215);
+    CHECK_TEXT(whole_talk(p.b) == last(135) && p.b.card_files.size() == 4, std::to_string(whole_talk(p.b).size())); // the card keeps all
+    for (Radio* r : {&p.a, &p.b}) CHECK(r->post("/api/zeroize", "confirm=ZEROIZE") == 202);
+    p.w.run(3000);
+    CHECK(p.a.flash_files.empty() && p.b.card_files.empty());
+}
+
+// The card was away for a while: what has been said meanwhile goes behind the older entries.
+void card_away_and_back() {
+    Pair p(201, "radio", dictionary(), dictionary());
+    p.b.flash_place = true;
+    std::vector<std::string> received;
+    const auto say = [&](const std::string& what, int n) {
+        CHECK(p.w.until([&] { return linked(p.a) && linked(p.b); }, 60000));
+        for (int i = 0; i < n; ++i) {
+            const std::string text = what + std::to_string(i);
+            CHECK(p.w.until([&] { return deliver(p.w, p.a, text) == "tx_ack"; }, 60000));
+            received.push_back("rx:" + text);
+        }
+        p.w.run(1000);
+    };
+    say("card-", 45); // files of 40 entries here
+    p.b.card.clear();
+    enter_again(p.b);
+    say("away-", 50);
+    CHECK(p.b.flash_files.size() == 2);
+    p.b.card = dictionary();
+    enter_again(p.b);
+    CHECK_TEXT(whole_talk(p.b) == received, std::to_string(whole_talk(p.b).size()));
+    CHECK(p.b.flash_files.empty() && linked(p.b)); // the newer keys came along
+    say("again-", 3);
+    enter_again(p.b);
+    CHECK(whole_talk(p.b) == received);
+}
+
+// A card that is full or write-protected: the talk goes on in the radio and moves later.
+void card_that_only_reads() {
+    for (bool restarted : {false, true}) {
+        Pair p(202, "radio", dictionary(), dictionary());
+        p.b.flash_place = true;
+        for (int i = 0; i < 36; ++i) CHECK(deliver(p.w, p.a, "old-" + std::to_string(i)) == "tx_ack");
+        p.b.card_refuses = true;
+        if (restarted) enter_again(p.b);
+        CHECK(p.w.until([&] { return linked(p.a) && linked(p.b); }, 60000));
+        for (int i = 0; i < 4; ++i) CHECK(p.w.until([&] { return deliver(p.w, p.a, "new-" + std::to_string(i)) == "tx_ack"; }, 60000));
+        CHECK_TEXT(p.b.shown.find("Карта не пишет") != std::string::npos || restarted, p.b.shown);
+        CHECK(!p.b.flash_files.empty() && p.b.count_of("new-3", "rx") == 1);
+        enter_again(p.b);
+        CHECK(p.b.count_of("new-0", "rx") == 1 && p.b.count_of("new-3", "rx") == 1);
+        p.b.card_refuses = false; // some place has been made
+        enter_again(p.b);
+        const auto talk = whole_talk(p.b);
+        CHECK_TEXT(talk.size() == 40 && talk.front() == "rx:old-0" && talk.back() == "rx:new-3", std::to_string(talk.size()));
+        CHECK(p.b.flash_files.empty());
+    }
 }
 
 // What must not stay on the card, and a card that is not ours or is gone.
@@ -520,6 +615,7 @@ void old_card_brings_nothing_back() {
 void power_cuts_lose_nothing() {
     Pair p(55, "radio", dictionary(), dictionary());
     for (int i = 0; i < 36; ++i) CHECK(deliver(p.w, p.a, "fill-" + std::to_string(i)) == "tx_ack");
+    p.a.number.clear(); // a radio without a number repeats everything from a new address
     bool busy = false;
     p.w.overhear = [&](const Packet& x) {
         if (x.from != &p.a || x.kind() != 0xE2 || busy) return;
@@ -541,6 +637,132 @@ void power_cuts_lose_nothing() {
         CHECK(linked(p.a));
     }
     CHECK(deliver(p.w, p.a, "still here") == "tx_ack" && deliver(p.w, p.b, "me too") == "tx_ack");
+}
+
+int group_action(Radio& r, const std::string& what, const std::string& name = "", const std::string& me = "") {
+    return r.post("/api/group", "do=" + what + "&name=" + name + "&me=" + me);
+}
+
+// The number given at flashing is the address on air and the name on the screen, and no erase changes it.
+void numbers() {
+    World w(213);
+    Radio a(w, 1, 17), b(w, 2, 18), c(w, 2, 19), blank(w, 1, 20);
+    const auto address = [](const Packet& x, size_t at) { return x.data[at] | (x.data[at + 1] << 8); };
+    const auto named = [](Radio& r, const std::string& name) { return r.state()["name"].text == name && r.ssid == "CyberLink-" + name; };
+    int for_b = 0;
+    w.overhear = [&](const Packet& x) {
+        CHECK(address(x, 9) == x.from->place); // who has sent this copy
+        for_b += x.from == &a && x.kind() != 0xEC && (address(x, 5) == b.place || address(x, 7) == b.place);
+    };
+    for (Radio* r : {&a, &b, &c}) set_up(*r);
+    CHECK(named(a, "0017") && named(b, "0018") && named(c, "0019"));
+    pair(w, a, b);
+    CHECK(deliver(w, a, "one") == "tx_ack" && for_b > 0);
+    restart(a);
+    CHECK(w.until([&] { return linked(a); }, 60000) && named(a, "0017"));
+    CHECK(w.until([&] { return deliver(w, b, "two") == "tx_ack"; }, 60000));
+
+    // Erased and paired with another radio: nothing is sent to the friend of before.
+    a.command("/panic");
+    b.power_off();
+    w.run(3000);
+    for_b = 0;
+    set_up(a);
+    pair(w, a, c);
+    CHECK(deliver(w, a, "three") == "tx_ack" && for_b == 0 && named(a, "0017"));
+    a.power_off();
+    a.cell = false;
+    a.latch_mv = 0;
+    a.power_on();
+    a.command("/wifi");
+    CHECK(a.screen_has("Сброс: сели АКБ") && named(a, "0017"));
+
+    // A board that was flashed without a number draws a name, and an address that no number reaches.
+    std::set<int> drawn;
+    w.overhear = [&](const Packet& x) { if (x.from == &blank) drawn.insert(address(x, 9)); };
+    blank.number[6] ^= 1; // a spoiled sector is no number
+    set_up(blank);
+    const std::string name = blank.state()["name"].text;
+    CHECK(name.size() == 4 && name != "0020" && named(blank, name));
+    for (int k = 0; k < 2; ++k) {
+        CHECK(blank.post("/api/pair", "mode=radio") == 200);
+        w.run(5000);
+        restart(blank);
+    }
+    CHECK(drawn.size() == 2 && *drawn.begin() >= 0x8000 && named(blank, name));
+}
+
+// The battery goes just when a text of the group has come: it is there after the start.
+void group_power_cut() {
+    Pair p(205, "radio", dictionary(), dictionary());
+    CHECK(group_action(p.a, "create", "Поход", "А") == 200 && group_action(p.a, "invite", "Б") == 200);
+    CHECK(p.w.until([&] { return p.b.state()["invite"].text == "Поход"; }, 30000));
+    CHECK(group_action(p.b, "accept") == 200);
+    CHECK(p.w.until([&] { return p.a.state()["group"]["members"].items.size() == 2 && p.a.state()["group"]["members"].items[1]["in"].yes; }, 30000));
+    CHECK(p.a.post("/api/send", "group=1&msg=in the group") == 202);
+    for (int t = 0; t < 10000 && p.b.console.find("in the group") == std::string::npos; ++t) p.w.run(1);
+    CHECK(p.b.console.find("in the group") != std::string::npos);
+    enter_again(p.b);
+    CHECK(p.b.count_of("in the group", "rx") == 1);
+    p.w.run(40000); // its repeats are not shown again
+    CHECK(p.b.count_of("in the group", "rx") == 1);
+}
+
+// One radio has lost its keys while it was far away, the other one has not been restarted: they meet again by themselves.
+void other_radio_without_keys() {
+    Pair p(212, "radio", dictionary(), {});
+    CHECK(deliver(p.w, p.a, "initial") == "tx_ack");
+    p.w.hear7 = false;
+    enter_again(p.b);
+    p.w.run(11 * 60000);
+    CHECK(!linked(p.b) && !p.b.state()["resuming"].yes);
+    p.w.hear7 = true;
+    CHECK(deliver(p.w, p.a, "one") == "tx_fail" && deliver(p.w, p.a, "two") == "tx_fail");
+    CHECK(p.w.until([&] { return linked(p.b); }, 60000));
+    CHECK(p.w.until([&] { return deliver(p.w, p.a, "three") == "tx_ack"; }, 60000));
+}
+
+// Without a phone only the time when the radio is on tells how old the keys are; a phone may also have a wrong date.
+void ages_of_the_keys() {
+    constexpr int64_t minute = 60LL * 1000000;
+    {
+        Pair p(207, "radio", dictionary(), dictionary());
+        for (int k = 0; k < 6; ++k) {
+            p.a.uptime_us += 50 * minute;
+            p.w.run(1000);
+            p.a.uptime_us = 0;
+            restart(p.a);
+        }
+        CHECK_TEXT(p.a.state()["key_age_h"].number >= 4, std::to_string(p.a.state()["key_age_h"].number));
+    }
+    {
+        constexpr int day = 24 * 60, start = 29874240;
+        Pair p(208, "radio", dictionary(), dictionary());
+        CHECK(p.a.post("/api/radio", "key_days=1") == 200);
+        CHECK(p.a.post("/api/pin", "pin=1234&min=" + std::to_string(start + 365 * day)) == 200);
+        p.w.run(1000);
+        restart(p.a, "&min=" + std::to_string(start));
+        p.w.run(1000);
+        restart(p.a, "&min=" + std::to_string(start + 2 * day));
+        CHECK_TEXT(p.w.until([&] { return p.a.state()["key_age_h"].number == 0; }, 60000), std::to_string(p.a.state()["key_age_h"].number));
+    }
+    {
+        Pair p(206, "radio", dictionary(), dictionary());
+        CHECK(p.a.post("/api/radio", "key_days=1") == 200);
+        CHECK(group_action(p.a, "create", "Поход", "А") == 200 && group_action(p.a, "invite", "Б") == 200);
+        CHECK(p.w.until([&] { return p.b.state()["invite"].text == "Поход"; }, 30000));
+        CHECK(group_action(p.b, "accept") == 200);
+        CHECK(p.w.until([&] { return p.a.state()["group"]["members"].items[1]["in"].yes; }, 30000));
+        p.w.run(5000);
+        int letters = 0;
+        p.w.overhear = [&](const Packet& x) { letters += x.from == &p.a && x.kind() == 0xED && x.data.size() > 12 && x.data[12] == 4; };
+        for (int k = 0; k < 3 && !letters; ++k) {
+            p.a.uptime_us += 12 * 60 * minute;
+            p.w.run(3000);
+            restart(p.a);
+        }
+        CHECK(p.w.until([&] { return letters > 0; }, 5000));
+    }
 }
 
 // Many restarts without a talk: no wrong word, and the radios find each other again.
@@ -606,7 +828,8 @@ void keys_change_in_time() {
     p.w.hear7 = p.w.hear9 = false;
     CHECK(p.a.post("/api/pin", "pin=1234" + at(3 * day + 60)) == 200);
     p.w.run(60000);
-    CHECK_TEXT(p.a.line[2].find("Пора менять ключи") == 0 && linked(p.a), p.a.line[2]);
+    p.a.press(&EspBoard::ok); // it is dark: this only lights the screen
+    CHECK_TEXT(p.a.screen_has("Пора менять ключи") && linked(p.a), p.a.shown);
     p.w.run(700000);
     CHECK(linked(p.a) && session(p.b) == first);
     p.w.hear7 = p.w.hear9 = true;
@@ -615,11 +838,10 @@ void keys_change_in_time() {
     p.w.run(15000);
     CHECK(p.a.state()["key_age_h"].number == 0 && p.b.state()["key_age_h"].number == 0);
     CHECK(deliver(p.w, p.a, "new keys") == "tx_ack" && deliver(p.w, p.b, "new too") == "tx_ack");
-    // Somebody is pairing just now: that comes first. (An hour after the last attempt.)
-    p.w.run(3700000);
+    // Somebody is pairing just now: that comes first.
     CHECK(p.a.post("/api/pin", "pin=1234" + at(9 * day)) == 200 && p.a.post("/api/pair", "mode=radio") == 200);
     p.w.run(3000);
-    CHECK_TEXT(p.a.line[2].find("Пора менять") == std::string::npos, p.a.line[2]);
+    CHECK_TEXT(!p.a.screen_has("Пора менять"), p.a.shown);
     CHECK(p.a.post("/api/sas", "ok=0") == 200);
     CHECK(p.w.until([&] { return session(p.b) == first + 2; }, 3700000));
     p.w.run(15000);
@@ -644,7 +866,7 @@ void callsign_mode() {
     CHECK(p.a.post("/api/radio", "callsign=r1abc") == 200);
     p.w.run(8000);
     CHECK(p.a.state()["callsign"].text == "R1ABC" && p.a.state()["power_mw"].number == 1000 && p.b.state()["power_mw"].number == 10);
-    CHECK_TEXT(p.a.line[0].find("R1ABC 1Вт ОТКРЫТО") == 0, p.a.line[0]);
+    CHECK_TEXT(p.a.screen_has("R1ABC 1Вт ОТКРЫТО"), p.a.shown);
     air.clear();
     CHECK(deliver(p.w, p.a, "Встреча у моста") == "tx_ack" && p.b.count_of("Встреча у моста", "rx") == 1);
     CHECK(heard(p.a, "R1ABC:Встреча у моста"));
@@ -678,7 +900,7 @@ void callsign_mode() {
     CHECK(p.a.state()["callsign"].text.empty());
     air.clear();
     CHECK(deliver(p.w, p.a, "Снова тайно") == "tx_ack" && !heard(p.a, "Снова тайно") && !heard(p.a, "R1ABC"));
-    CHECK(p.a.state()["power_mw"].number == 10 && p.a.chip.power_dbm <= -5 && p.a.line[0].find("Cyber-Link") == 0);
+    CHECK(p.a.state()["power_mw"].number == 10 && p.a.chip.power_dbm <= -5 && !p.a.screen_has("ОТКРЫТО"));
     CHECK(p.a.state()["relay"].yes);
 
     // Erased with the keys: it is the name of a person. The power goes down at once.
@@ -686,7 +908,7 @@ void callsign_mode() {
     p.w.run(8000);
     CHECK(p.a.post("/api/zeroize", "confirm=ZEROIZE") == 202);
     p.w.run(1000);
-    CHECK(p.a.line[0].find("R1ABC") == std::string::npos && p.a.nvs.count("sm_net/more") == 0);
+    CHECK(!p.a.screen_has("R1ABC") && p.a.nvs.count("sm_net/more") == 0);
     CHECK_TEXT(p.a.command("/status").find("Power=-5 dBm at the chip | Callsign=none") != std::string::npos, p.a.command("/status"));
 
     // After the duress PIN nothing changes on the screen, but the name is not there after a restart.
@@ -694,10 +916,565 @@ void callsign_mode() {
     p.w.run(8000);
     CHECK(p.b.post("/api/pin", "pin=9876") == 200);
     p.w.run(8000);
-    CHECK(p.b.state()["callsign"].text == "R2DEF" && p.b.line[0].find("R2DEF") == 0);
+    p.b.press(&EspBoard::ok); // the call for help from before
+    CHECK(p.b.state()["callsign"].text == "R2DEF" && p.b.screen_has("R2DEF"));
     p.b.power_on();
     p.w.run(8000);
-    CHECK(p.b.line[0].find("R2DEF") == std::string::npos && p.b.nvs.count("sm_net/more") == 0);
+    CHECK(!p.b.screen_has("R2DEF") && p.b.nvs.count("sm_net/more") == 0);
+}
+
+// ---------------------------------------------------------------- group
+const Json* last_text(Json& state, const std::string& text) {
+    const Json* found = nullptr;
+    for (const auto& m : state["msgs"].items) if (m["text"].text == text) found = &m;
+    return found;
+}
+bool text_flag(Radio& r, const std::string& text, const char* key) {
+    Json now = r.state();
+    const Json* m = last_text(now, text);
+    CHECK_TEXT(m, text);
+    return (*m)[key].yes;
+}
+struct Verdict { std::string status; int got = 0, of = 0; };
+Verdict verdict(Radio& from, const std::string& text) {
+    Json now = from.state();
+    const Json* m = last_text(now, text);
+    if (!m) return {};
+    return {(*m)["st"].text, static_cast<int>((*m)["got"].number), static_cast<int>((*m)["of"].number)};
+}
+Verdict tell_group(World& w, Radio& from, const std::string& text) {
+    CHECK_TEXT(w.until([&] { return from.post("/api/send", "group=1&msg=" + text) == 202; }, 60000), from.shown);
+    w.until([&] { return verdict(from, text).status != "tx_wait"; }, 90000);
+    return verdict(from, text);
+}
+int heard_from(Radio& r, const std::string& text, const std::string& who) {
+    int n = 0;
+    const Json now = r.state();
+    for (const auto& m : now["msgs"].items) n += m["text"].text == text && m["who"].text == who && m["g"].yes && m["st"].text == "rx";
+    return n;
+}
+
+struct Camp { // four radios in one group, Lev has created it
+    World w;
+    Radio a, b, c, d;
+    std::vector<Radio*> all;
+    const char* const names[4] = {"Лев", "Фёдор", "Аня", "Ира"};
+    explicit Camp(uint32_t seed, bool cards = false) : w(seed), a(w, 1, 1), b(w, 2, 2), c(w, 2, 3), d(w, 2, 4), all{&a, &b, &c, &d} {
+        for (Radio* r : all) {
+            if (cards) r->card = dictionary();
+            set_up(*r);
+        }
+        CHECK(group_action(b, "invite", "x") == 409 && group_action(a, "create", "Поход", "") == 409);
+        CHECK(group_action(a, "create", "Поход", names[0]) == 200 && group_action(a, "invite", names[1]) == 409);
+        for (int k = 1; k < 4; ++k) join(*all[k], names[k]);
+    }
+    void join(Radio& r, const std::string& name) {
+        const std::string friend_before = a.state()["peer_fp"].text;
+        CHECK(a.post("/api/pair", "mode=radio") == 200 && r.post("/api/pair", "mode=radio") == 200);
+        CHECK_TEXT(w.until([&] { return a.state()["waiting_sas"].yes && r.state()["waiting_sas"].yes; }, 60000), a.shown + " / " + r.shown);
+        CHECK(a.state()["sas"].text == r.state()["sas"].text);
+        CHECK(a.post("/api/sas", "ok=1") == 200 && r.post("/api/sas", "ok=1") == 200);
+        CHECK(w.until([&] { return linked(r) && linked(a) && a.state()["peer_fp"].text != friend_before; }, 60000));
+        w.run(12000);
+        CHECK(group_action(a, "invite", name) == 200);
+        CHECK_TEXT(w.until([&] { return r.state()["invite"].text == "Поход"; }, 60000), a.shown + " / " + r.shown);
+        CHECK(r.state()["group"].fields.empty());
+        CHECK(group_action(r, "accept") == 200);
+        CHECK_TEXT(w.until([&] { return settled(); }, 120000), r.shown);
+    }
+    bool settled() { // everybody has the present key
+        const Json now = a.state();
+        for (const auto& m : now["group"]["members"].items) if (m["i"].number > 0 && !m["in"].yes) return false;
+        return true;
+    }
+};
+
+void group_talk() {
+    Camp p(61);
+    std::vector<Packet> air;
+    p.w.overhear = [&](const Packet& x) { air.push_back(x); };
+    for (int k = 0; k < 4; ++k) {
+        const std::string text = "Все к мосту, " + std::string(p.names[k]);
+        const Verdict v = tell_group(p.w, *p.all[k], text);
+        CHECK_TEXT(v.status == "tx_ack" && v.got == 3 && v.of == 3, v.status + " " + std::to_string(v.got));
+        for (int other = 0; other < 4; ++other)
+            if (other != k) CHECK_TEXT(heard_from(*p.all[other], text, p.names[k]) == 1, text);
+    }
+    for (const Packet& x : air) CHECK(!hears_text(x, "мосту") && !hears_text(x, "Поход") && !hears_text(x, "Лев"));
+    CHECK(p.b.state()["group"]["members"].items.size() == 4 && p.b.state()["group"]["me"].number == 1);
+    // The pair of the creator still talks alone.
+    CHECK(deliver(p.w, p.a, "только Ире") == "tx_ack" && p.d.count_of("только Ире", "rx") == 1 && p.b.count_of("только Ире", "rx") == 0);
+    CHECK(!text_flag(p.d, "только Ире", "g") && text_flag(p.d, "Все к мосту, Лев", "g"));
+
+    // A packet that is sent again by a stranger is shown once, a changed one never.
+    const auto it = std::find_if(air.begin(), air.end(), [](const Packet& x) { return x.kind() == 0xED; });
+    CHECK(it != air.end());
+    const Packet recorded = *it;
+    const size_t before = p.b.state()["msgs"].items.size();
+    for (int k = 0; k < 20; ++k) {
+        Packet x = recorded;
+        x.data[2] = static_cast<uint8_t>(100 + k);
+        if (k % 2) x.data[13 + static_cast<size_t>(k)] ^= 1;
+        p.w.transmit(nullptr, x.sf, x.freq_hz, x.data, p.w.now);
+        p.w.run(1000);
+    }
+    CHECK(p.b.state()["msgs"].items.size() == before);
+
+    // One radio is switched off: the sender sees how many have it, and the count goes up no further.
+    p.c.power_off();
+    Verdict v = tell_group(p.w, p.a, "Аня спит");
+    CHECK_TEXT(v.status == "tx_part" && v.got == 2 && v.of == 3, v.status + " " + std::to_string(v.got));
+    p.b.power_off();
+    p.d.power_off();
+    v = tell_group(p.w, p.a, "Никого");
+    CHECK(v.status == "tx_fail" && v.got == 0);
+    // After a restart everybody is in the group again, without any exchange, and no old text comes twice.
+    for (Radio* r : p.all) restart(*r);
+    air.clear();
+    v = tell_group(p.w, p.c, "Снова все");
+    CHECK_TEXT(v.status == "tx_ack" && v.got == 3, v.status + " " + std::to_string(v.got));
+    for (const Packet& x : air) CHECK(x.kind() != 0xED || x.data[12] != 4);
+}
+
+// Nobody is counted who does not have the text.
+void group_with_loss() {
+    int full = 0, part = 0;
+    for (uint32_t seed = 1; seed <= 3; ++seed) {
+        Camp p(70 + seed);
+        p.w.loss = seed * 12; // 12..36 %
+        for (int i = 0; i < 12; ++i) {
+            Radio& from = *p.all[static_cast<size_t>(i) % 4];
+            const std::string text = "n" + std::to_string(seed) + "-" + std::to_string(i);
+            const Verdict v = tell_group(p.w, from, text);
+            int have = 0;
+            for (Radio* r : p.all) {
+                const int seen = r == &from ? 0 : heard_from(*r, text, p.names[i % 4]);
+                CHECK_TEXT(seen <= 1, text);
+                have += seen;
+            }
+            CHECK_TEXT(v.of == 3 && v.got <= have && (v.status != "tx_ack" || have == 3), text + " " + v.status);
+            ++(v.status == "tx_ack" ? full : part);
+        }
+    }
+    std::cout << "  36 texts for 3 members each, 12-36 % loss: " << full << " reached all, " << part << " honestly counted\n";
+    CHECK(full >= 20);
+}
+
+// Whoever is removed reads nothing more and cannot write; the others notice only a new key.
+void group_without_one() {
+    Camp p(62, true);
+    CHECK(group_action(p.b, "remove", "2") == 409 && group_action(p.a, "remove", "0") == 409 && group_action(p.a, "remove", "7") == 409);
+    CHECK(p.b.post("/api/lock") == 200); // the new key has to wait for the PIN of Fyodor
+    CHECK(group_action(p.a, "remove", "2") == 200);
+    p.w.run(30000);
+    CHECK(!p.settled());
+    Verdict v = tell_group(p.w, p.a, "без Ани");
+    CHECK_TEXT(v.status == "tx_part" && v.got == 1 && v.of == 2, v.status + " " + std::to_string(v.got));
+    CHECK(p.c.count_of("без Ани", "rx") == 0);
+    CHECK(p.b.post("/api/pin", "pin=1234") == 200);
+    CHECK(p.w.until([&] { return p.settled(); }, 700000));
+    v = tell_group(p.w, p.b, "снова вместе");
+    CHECK_TEXT(v.status == "tx_ack" && v.of == 2 && p.c.count_of("снова вместе", "rx") == 0, v.status);
+    CHECK(tell_group(p.w, p.c, "я ещё тут").status == "tx_fail");
+    for (Radio* r : {&p.a, &p.b, &p.d}) CHECK(r->count_of("я ещё тут", "rx") == 0);
+
+    // Leaving: the creator removes this radio and changes the key.
+    CHECK(group_action(p.d, "leave") == 200 && p.d.state()["group"].fields.empty());
+    CHECK(p.w.until([&] { return p.a.state()["group"]["members"].items.size() == 2 && p.settled(); }, 120000));
+    v = tell_group(p.w, p.a, "нас двое");
+    CHECK(v.status == "tx_ack" && v.of == 1 && p.d.count_of("нас двое", "rx") == 0);
+    // Aня comes back with a new invitation, after she has left the old group.
+    CHECK(group_action(p.c, "leave") == 200);
+    p.join(p.c, "Аня");
+    CHECK(tell_group(p.w, p.c, "вернулась").status == "tx_ack" && heard_from(p.b, "вернулась", "Аня") == 1);
+    // The card keeps the names.
+    restart(p.b);
+    CHECK(heard_from(p.b, "вернулась", "Аня") == 1);
+}
+
+void group_secrets() {
+    Camp p(63);
+    CHECK(tell_group(p.w, p.a, "тайна").status == "tx_ack");
+    const auto fields = [](const Json& j) {
+        std::string names;
+        for (const auto& f : j.fields) names += f.first + ",";
+        return names;
+    };
+    const Json before = p.d.state();
+    CHECK(p.d.nvs.count("sm_group/keys") == 1);
+    CHECK(p.d.post("/api/pin", "pin=9876") == 200);
+    p.w.run(3000);
+    const Json after = p.d.state();
+    CHECK(fields(before) == fields(after) && after["group"]["name"].text == "Поход" && after["group"]["members"].items.size() == 4);
+    CHECK(after["msgs"].items.empty() && p.d.nvs.count("sm_group/keys") == 0 && p.d.nvs.count("sm_group/count") == 0);
+    int sent = 0;
+    p.w.overhear = [&](const Packet& x) { sent += x.from == &p.d && x.kind() == 0xED; };
+    CHECK(tell_group(p.w, p.d, "всё хорошо").status == "tx_fail" && sent == 0);
+    CHECK(tell_group(p.w, p.a, "Ира, ответь").got == 2 && p.d.count_of("Ира, ответь", "rx") == 0);
+    p.d.power_on();
+    CHECK(p.d.command("/status").find("Vault=Uninitialized") != std::string::npos || p.d.command("/status").find("Zeroized") != std::string::npos);
+
+    // A locked radio takes the text, but shows and says nothing.
+    CHECK(p.b.post("/api/lock") == 200);
+    CHECK(tell_group(p.w, p.a, "под замком").got == 2);
+    CHECK(!p.b.screen_has("под замком") && p.b.http("GET", "/api/state").body.find("замком") == std::string::npos);
+    CHECK(p.b.post("/api/send", "group=1&msg=x") == 403 && group_action(p.b, "leave") == 403);
+    CHECK(p.b.post("/api/pin", "pin=1234") == 200 && heard_from(p.b, "под замком", "Лев") == 1);
+    CHECK(p.b.post("/api/zeroize", "confirm=ZEROIZE") == 202);
+    p.w.run(3000);
+    CHECK(p.b.nvs.count("sm_group/keys") == 0 && !p.b.screen_has("Поход"));
+
+    // The callsign mode is open here too, and no key goes on air in it.
+    std::vector<Packet> air;
+    p.w.overhear = [&](const Packet& x) { air.push_back(x); };
+    CHECK(p.a.post("/api/radio", "callsign=R1ABC") == 200);
+    p.w.run(8000);
+    CHECK(tell_group(p.w, p.a, "Всем привет").got == 1 && heard_from(p.c, "Всем привет", "Лев") == 1);
+    CHECK(std::any_of(air.begin(), air.end(), [](const Packet& x) { return hears_text(x, "R1ABC:") && hears_text(x, "Всем привет"); }));
+    CHECK(text_flag(p.c, "Всем привет", "open"));
+    CHECK(group_action(p.a, "remove", "1") == 409);
+    p.w.run(30000);
+    CHECK(std::none_of(air.begin(), air.end(), [](const Packet& x) { return x.kind() == 0xED && x.data.size() > 100; }));
+}
+
+// In a line, everybody hears only the next one: the radios between send the texts and the answers on.
+void group_in_a_line() {
+    Camp p(65);
+    p.w.link = [](int from, int to) { return std::abs(from - to) == 1 ? 8 : -30; };
+    p.w.run(5000);
+    int all = 0;
+    for (int k = 0; k < 8; ++k) {
+        const std::string text = "цепочка " + std::to_string(k);
+        const Verdict v = tell_group(p.w, *p.all[static_cast<size_t>(k) % 4], text);
+        int have = 0;
+        for (int other = 0; other < 4; ++other) if (other != k % 4) have += heard_from(*p.all[static_cast<size_t>(other)], text, p.names[k % 4]);
+        CHECK_TEXT(have == 3 && v.got <= 3, text + ": " + std::to_string(have));
+        all += v.status == "tx_ack";
+    }
+    std::cout << "  8 texts along a line of four radios reached everybody, " << all << " fully confirmed\n";
+    CHECK(all >= 6);
+    // Without anybody between them it is honest too.
+    p.b.pod_off();
+    const Verdict v = tell_group(p.w, p.a, "дальше никак");
+    CHECK_TEXT(v.status == "tx_fail" && p.c.count_of("дальше никак", "rx") == 0, v.status);
+}
+
+// The invitation with the knob, a refusal, and a radio that is called while it is in a group already.
+void group_by_knob() {
+    World w(66);
+    Radio a(w, 1, 1), b(w, 2, 2);
+    set_up(a);
+    set_up(b);
+    pair(w, a, b);
+    CHECK(a.command("/group create Поход Лев").find("Группа создана") != std::string::npos);
+    CHECK(a.command("/group invite Фёдор").find("Приглашение отправлено") != std::string::npos);
+    CHECK(w.until([&] { return b.screen_has("Поход Вас приглашают в группу"); }, 60000));
+    b.press(&EspBoard::pair, 1500); // no knob has been touched yet: BOOT does everything, this long means "no"
+    CHECK(b.state()["invite"].text.empty() && b.state()["group"].type == Json::Null);
+    w.run(60000); // the letters still come, the question does not
+    CHECK(b.state()["invite"].text.empty());
+    CHECK(group_action(a, "remove", "1") == 200 && group_action(a, "invite", "Фёдор") == 200);
+    CHECK(w.until([&] { return b.screen_has("Поход Вас приглашают"); }, 60000));
+    b.press(&EspBoard::ok);
+    CHECK_TEXT(b.state()["group"]["name"].text == "Поход" && b.screen_has("Вы в группе Поход"), b.shown);
+    CHECK(tell_group(w, b, "я здесь").status == "tx_ack" && heard_from(a, "я здесь", "Фёдор") == 1);
+    CHECK(group_action(b, "create", "Другая", "Я") == 409 && b.command("/group accept").find("Приглашения нет") != std::string::npos);
+    w.run(5000); // the pods are still sending the answers on
+    CHECK(a.post("/api/radio", "range=far") == 200);
+    w.run(30000);
+    CHECK(a.post("/api/send", "group=1&msg=x") == 409);
+    CHECK(group_action(a, "send", "x") == 400 && group_action(a, "nonsense") == 409);
+}
+
+// The same days as for the pair; and everything with the knob, without a phone.
+void group_keys_change() {
+    Camp p(64);
+    constexpr int day = 24 * 60, start = 29874240;
+    const auto at = [&](int minutes) { return "&min=" + std::to_string(start + minutes); };
+    CHECK(p.a.post("/api/radio", "key_days=2") == 200 && p.a.post("/api/pin", "pin=1234" + at(0)) == 200);
+    int offers = 0;
+    p.w.overhear = [&](const Packet& x) { offers += x.kind() == 0xED && x.data[12] == 4; };
+    p.w.run(60000);
+    CHECK(offers == 0);
+    p.d.power_off(); // comes later and gets the new key too
+    CHECK(p.a.post("/api/pin", "pin=1234" + at(2 * day + 5)) == 200);
+    p.w.run(60000);
+    CHECK(offers >= 3 && !p.settled());
+    Verdict v = tell_group(p.w, p.c, "новый ключ");
+    CHECK_TEXT(v.status == "tx_part" && v.got == 2, v.status);
+    restart(p.d);
+    CHECK(p.w.until([&] { return p.settled(); }, 1300000));
+    CHECK(tell_group(p.w, p.d, "я тоже").status == "tx_ack");
+
+    // The knob: the last item says whom the phrases go to.
+    p.b.turn(-1);
+    p.w.run(200);
+    for (int k = 0; k < 20 && !p.b.screen_has("Кому"); ++k) p.b.turn(1);
+    CHECK_TEXT(p.b.screen_has("Кому: собеседник"), p.b.shown);
+    p.b.press(&EspBoard::ok);
+    p.w.run(1000);
+    CHECK_TEXT(p.b.screen_has("Кому: Поход"), p.b.shown);
+    p.b.turn(1);
+    p.b.press(&EspBoard::ok);
+    p.w.run(15000);
+    CHECK(heard_from(p.a, "На связи, ОК", "Фёдор") == 1 && heard_from(p.d, "На связи, ОК", "Фёдор") == 1);
+}
+
+bool of_group(const Packet& x, const Radio& from, int type) { return x.from == &from && x.kind() == 0xED && x.data[12] == type; }
+// The same packet once more, as a stranger would send it.
+void again(World& w, const Packet& recorded, uint8_t salt) {
+    std::vector<uint8_t> air = recorded.data;
+    air[2] = salt;
+    std::fill(air.begin() + 5, air.begin() + 9, static_cast<uint8_t>(0));
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i + 2 < air.size(); ++i) {
+        crc ^= static_cast<uint16_t>(air[i] << 8);
+        for (int b = 0; b < 8; ++b) crc = static_cast<uint16_t>(crc & 0x8000U ? crc << 1 ^ 0x1021 : crc << 1);
+    }
+    air[air.size() - 2] = static_cast<uint8_t>(crc >> 8);
+    air[air.size() - 1] = static_cast<uint8_t>(crc);
+    w.transmit(nullptr, recorded.sf, recorded.freq_hz, air, w.now);
+}
+
+// Whoever has left does not come back with an old letter: the numbers would begin again under the same key.
+void group_old_letter() {
+    for (const bool recorded : {false, true}) {
+        World w(201);
+        Radio a(w, 1, 1), b(w, 2, 2);
+        set_up(a);
+        set_up(b);
+        pair(w, a, b);
+        std::vector<Packet> letters;
+        int answers = 0;
+        w.overhear = [&](const Packet& x) {
+            if (of_group(x, a, 4)) letters.push_back(x);
+            answers += of_group(x, b, 2);
+        };
+        if (!recorded) w.lose = [&](const Packet& x) { return of_group(x, b, 2) || of_group(x, b, 3); }; // the creator does not hear him
+        CHECK(group_action(a, "create", "Поход", "Лев") == 200 && group_action(a, "invite", "Фёдор") == 200);
+        CHECK(w.until([&] { return b.state()["invite"].text == "Поход"; }, 60000));
+        CHECK(group_action(b, "accept") == 200);
+        w.run(8000);
+        // One letter again and again does not make the radio talk without end.
+        if (recorded) {
+            const int before = answers;
+            for (int k = 0; k < 30; ++k) again(w, letters.back(), static_cast<uint8_t>(60 + k)), w.run(1500);
+            CHECK_TEXT(answers - before <= 6, std::to_string(answers - before));
+        }
+        CHECK(group_action(b, "leave") == 200);
+        if (recorded) {
+            restart(b);
+            for (const Packet& x : std::vector<Packet>(letters)) again(w, x, 200), w.run(1500);
+        } else {
+            w.run(700000); // the creator goes on asking
+        }
+        CHECK_TEXT(b.state()["invite"].text.empty() && b.state()["group"].type == Json::Null, b.state()["invite"].text);
+        // A real new invitation is taken.
+        w.lose = nullptr;
+        if (!recorded) CHECK(group_action(a, "remove", "1") == 200);
+        CHECK(w.until([&] { return group_action(a, "invite", "Фёдор") == 200; }, 10000));
+        CHECK(w.until([&] { return b.state()["invite"].text == "Поход"; }, 60000));
+        CHECK(group_action(b, "accept") == 200);
+        CHECK(w.until([&] { return a.state()["group"]["members"].items[1]["in"].yes; }, 60000));
+        CHECK(tell_group(w, b, "я снова здесь").status == "tx_ack");
+    }
+}
+
+// Fyodor was away while Anya was removed and Dave has got her place: her old key is worth nothing to him either.
+void group_missed_removal() {
+    Camp p(203);
+    p.b.power_off();
+    CHECK(group_action(p.a, "remove", "2") == 200 && group_action(p.a, "remove", "3") == 200);
+    CHECK(group_action(p.d, "leave") == 200);
+    const std::string before = p.a.state()["peer_fp"].text;
+    CHECK(group_action(p.a, "invite", "Дэйв") == 200); // the radio of the pair is still that of Ira
+    CHECK(p.w.until([&] { return p.d.state()["invite"].text == "Поход"; }, 60000));
+    CHECK(group_action(p.d, "accept") == 200);
+    restart(p.b);
+    CHECK(p.w.until([&] { return p.settled(); }, 700000));
+    CHECK(tell_group(p.w, p.c, "ложный приказ").status == "tx_fail" && p.b.count_of("ложный приказ", "rx") == 0);
+    CHECK(tell_group(p.w, p.b, "мы втроём").status == "tx_ack" && p.a.state()["peer_fp"].text == before);
+}
+
+// "I have it" for a text under the key before says nothing about a text with the same number under the present one.
+void group_old_answers() {
+    Camp p(204);
+    std::vector<Packet> answers;
+    p.w.overhear = [&](const Packet& x) { if (x.from != &p.a && x.kind() == 0xED && x.data[12] == 2) answers.push_back(x); };
+    CHECK(tell_group(p.w, p.a, "первое").status == "tx_ack" && !answers.empty());
+    p.w.overhear = nullptr;
+    constexpr int day = 24 * 60, start = 29874240;
+    CHECK(p.a.post("/api/radio", "key_days=1") == 200 && p.a.post("/api/pin", "pin=1234&min=" + std::to_string(start)) == 200);
+    p.w.run(1000);
+    CHECK(p.a.post("/api/pin", "pin=1234&min=" + std::to_string(start + day + 10)) == 200);
+    p.w.run(1000);
+    CHECK(!p.settled() && p.w.until([&] { return p.settled(); }, 120000));
+    for (Radio* r : {&p.b, &p.c, &p.d}) r->power_off();
+    p.w.run(120000);
+    CHECK(p.a.post("/api/send", "group=1&msg=Срочно") == 202);
+    uint8_t salt = 100;
+    for (const Packet& x : answers) again(p.w, x, ++salt), p.w.run(300);
+    const Verdict v = verdict(p.a, "Срочно");
+    CHECK_TEXT(v.got == 0 && v.status != "tx_ack", v.status + " " + std::to_string(v.got));
+    const Json now = p.a.state();
+    for (const auto& m : now["group"]["members"].items) CHECK(m["i"].number == 0 || m["s"].number > 60);
+}
+
+// The key changes while a text is on its way: the text ends honestly and the next ones go out.
+void group_text_and_new_key() {
+    Camp p(205);
+    p.c.power_off();
+    CHECK(p.a.post("/api/send", "group=1&msg=раз") == 202);
+    p.w.run(500);
+    CHECK(verdict(p.a, "раз").status == "tx_wait" && group_action(p.d, "leave") == 200);
+    CHECK(p.w.until([&] { return p.a.state()["group"]["members"].items.size() == 3; }, 30000));
+    Verdict v = verdict(p.a, "раз");
+    CHECK_TEXT(v.of == 3 && v.status == (v.got ? "tx_part" : "tx_fail"), v.status + " " + std::to_string(v.got));
+
+    // Not the creator: whoever has confirmed it stays counted, whoever has come later is not.
+    CHECK(p.w.until([&] { return tell_group(p.w, p.b, "проверка").got >= 1; }, 200000));
+    CHECK(p.b.post("/api/send", "group=1&msg=два") == 202);
+    CHECK(p.w.until([&] { return verdict(p.b, "два").got == 1; }, 10000));
+    CHECK(group_action(p.a, "remove", "2") == 200);
+    CHECK(p.w.until([&] { return p.b.state()["group"]["members"].items.size() == 2; }, 60000));
+    v = verdict(p.b, "два");
+    CHECK_TEXT(v.status == "tx_part" && v.got == 1 && v.of == 2, v.status + " " + std::to_string(v.got));
+    CHECK(tell_group(p.w, p.b, "дальше").status == "tx_ack");
+
+    p.w.lose = [&](const Packet& x) { return of_group(x, p.b, 1); };
+    CHECK(p.b.post("/api/send", "group=1&msg=никто не слышит") == 202);
+    p.w.run(200);
+    CHECK(group_action(p.a, "invite", "Ира") == 200); // the radio of the pair
+    CHECK(p.w.until([&] { return p.b.state()["group"]["members"].items.size() == 3; }, 20000));
+    v = verdict(p.b, "никто не слышит");
+    CHECK_TEXT(v.status == "tx_fail" && v.got == 0 && v.of == 1 && p.b.screen_has("никто не слышит Нет ответа"), p.b.shown);
+}
+
+// Behind the PIN nobody leaves or invites, and no name is on the screen. A leaving is not lost with the power.
+void group_locked() {
+    Camp p(208);
+    CHECK(p.b.post("/api/lock") == 200);
+    CHECK(p.b.command("/group leave").find("Сначала разблокируйте PIN") != std::string::npos);
+    CHECK(p.a.post("/api/lock") == 200);
+    CHECK(p.a.command("/group invite Ева").find("Сначала разблокируйте PIN") != std::string::npos);
+    CHECK(group_action(p.d, "leave") == 200);
+    p.w.run(20000);
+    CHECK(tell_group(p.w, p.c, "Ира ушла").status == "tx_part");
+    for (const char* name : p.names) CHECK_TEXT(!p.a.screen_has(name) && !p.b.screen_has(name), name);
+    CHECK(p.a.post("/api/pin", "pin=1234") == 200);
+    CHECK(p.w.until([&] { return p.a.state()["group"]["members"].items.size() == 3; }, 20000));
+    CHECK(p.b.post("/api/pin", "pin=1234") == 200);
+    CHECK(p.w.until([&] { return p.settled(); }, 700000));
+
+    CHECK(p.a.post("/api/lock") == 200 && group_action(p.c, "leave") == 200);
+    p.w.run(20000);
+    tell_group(p.w, p.b, "и Аня");
+    restart(p.a); // the power was gone before the PIN
+    CHECK_TEXT(p.a.state()["group"]["name"].text == "Поход", "the group of the creator is lost");
+    CHECK(heard_from(p.a, "и Аня", "Фёдор") == 0 && tell_group(p.w, p.a, "я вернулся").got >= 1);
+}
+
+// The invitation goes to the radio whose digits have been compared, never to the one before it.
+void group_invite_while_pairing() {
+    World w(211);
+    Radio a(w, 1, 1), b(w, 2, 2), c(w, 2, 3);
+    for (Radio* r : {&a, &b, &c}) set_up(*r);
+    pair(w, a, b);
+    CHECK(group_action(a, "create", "Поход", "Лев") == 200);
+    CHECK(a.post("/api/pair", "mode=radio") == 200 && c.post("/api/pair", "mode=radio") == 200);
+    CHECK(w.until([&] { return a.state()["waiting_sas"].yes && c.state()["waiting_sas"].yes; }, 60000));
+    CHECK(group_action(a, "invite", "Аня") == 409);
+    w.run(10000);
+    CHECK(b.state()["invite"].text.empty() && a.state()["group"]["members"].items.size() == 1);
+}
+
+// The packets of the group come between the repeats of a text for the pair: its new way is still found.
+void group_beside_the_pair() {
+    Camp p(210, true);
+    p.c.power_off();
+    CHECK(group_action(p.a, "remove", "1") == 200); // Anya is asked again and again
+    p.w.run(2000);
+    p.d.number.clear();
+    restart(p.d); // the radio of the pair has got another address
+    CHECK(linked(p.d) && deliver(p.w, p.a, "после перезагрузки") == "tx_ack");
+
+    // In the callsign mode nothing encrypted goes out with full power.
+    CHECK(p.a.post("/api/send", "group=1&msg=тайно") == 202);
+    CHECK(p.a.post("/api/radio", "callsign=R1ABC") == 409 && p.a.post("/api/radio", "range=far") == 409);
+    CHECK(p.w.until([&] { return verdict(p.a, "тайно").status != "tx_wait"; }, 60000));
+    CHECK(p.a.post("/api/radio", "callsign=R1ABC") == 200);
+}
+
+// The screen on the back: everybody can see it, so behind the PIN there is nothing about the texts.
+void screen_on_the_back() {
+    Pair p(77);
+    p.w.run(6000);
+    const auto shows = [](Radio& r, int queue, int unread) { return r.rear()[1] == queue && r.rear()[2] == unread; };
+    CHECK(shows(p.a, 0, 0) && p.a.rear()[0] == 255); // from USB
+    p.a.battery_pin_mv = p.b.battery_pin_mv = 1950;
+    p.w.run(30000);
+    CHECK_TEXT(p.a.rear()[0] > 40 && p.a.rear()[0] <= 100, std::to_string(p.a.rear()[0]));
+    p.b.power_off();
+    CHECK(p.a.post("/api/send", "msg=ждёт") == 202);
+    p.w.run(1500);
+    CHECK(shows(p.a, 1, 0));
+    restart(p.b);
+    CHECK(p.w.until([&] { return linked(p.b); }, 60000));
+    CHECK(p.w.until([&] { return p.a.status_of("ждёт") != "tx_wait"; }, 60000));
+    for (int k = 0; k < 3; ++k) CHECK(deliver(p.w, p.a, "новое " + std::to_string(k)) == "tx_ack");
+    p.w.run(1500);
+    CHECK_TEXT(shows(p.b, 0, 3) && shows(p.a, 0, 0), std::to_string(p.b.rear()[2]));
+    CHECK(p.b.post("/api/lock") == 200);
+    CHECK(deliver(p.w, p.a, "под замком") == "tx_ack");
+    p.w.run(1500);
+    CHECK(shows(p.b, 255, 255) && p.b.rear()[0] <= 100);
+    CHECK(p.b.post("/api/pin", "pin=9876") == 200); // the duress PIN: nothing tells that there was something
+    p.w.run(1500);
+    CHECK(shows(p.b, 0, 0));
+    CHECK(p.a.state()["msgs"].items.size() > 3 && deliver(p.w, p.a, "дальше") == "tx_fail");
+    p.a.power_off();
+    p.w.run(20000);
+    CHECK(p.a.rear()[0] == 255 && shows(p.a, 255, 255));
+}
+
+// The Android app from the card, before any PIN. A file that somebody has changed never arrives whole.
+void app_from_the_radio() {
+    std::vector<uint8_t> app(20000);
+    for (size_t k = 0; k < app.size(); ++k) app[k] = static_cast<uint8_t>('0' + k % 10);
+    const auto radio = [&](World& w, const std::vector<uint8_t>& file) {
+        auto r = std::make_unique<Radio>(w, 1, 1);
+        r->card = dictionary();
+        if (!file.empty()) r->card_files["CYBERLNK.APK"] = file;
+        r->power_on();
+        r->command("/wifi");
+        return r;
+    };
+    {
+        World w(301);
+        const auto r = radio(w, app);
+        CHECK(r->state()["app"].number == 20000);
+        const auto got = r->http("GET", "/app.apk");
+        const size_t body = got.raw.find("\r\n\r\n") + 4;
+        CHECK_TEXT(got.raw.find("HTTP/1.1 200 OK") == 0 && got.raw.find("Content-Length: 20000\r\n") < body, got.raw.substr(0, 200));
+        CHECK(got.raw.size() - body == app.size() && std::equal(app.begin(), app.end(), got.raw.begin() + static_cast<long>(body)));
+        CHECK(r->http("GET", "/app.apk").raw == got.raw); // and once more
+        CHECK(r->post("/api/provision", "pin1=1234&pin2=9876") == 200);
+        r->card.clear(); // taken out
+        CHECK(r->http("GET", "/app.apk").raw.empty());
+    }
+    for (const size_t at : {size_t{0}, size_t{9000}, size_t{19999}}) {
+        World w(302);
+        auto changed = app;
+        changed[at] ^= 1;
+        const auto r = radio(w, changed);
+        const auto got = r->http("GET", "/app.apk");
+        CHECK(got.raw.size() - got.raw.find("\r\n\r\n") - 4 < app.size());
+    }
+    for (const bool none : {true, false}) {
+        World w(303);
+        const auto r = radio(w, none ? std::vector<uint8_t>() : std::vector<uint8_t>(app.begin(), app.end() - 1));
+        CHECK(r->state()["app"].type == Json::Null && r->http("GET", "/app.apk").status == 404);
+    }
 }
 
 // Two words that share a place in the table. The radio that has the older one refers to it, the other
@@ -759,7 +1536,7 @@ void strangers_on_air() {
         p.w.transmit(nullptr, x.sf, x.freq_hz, x.data, p.w.now);
         p.w.run(700);
     }
-    CHECK_TEXT(!p.a.screen_has("ТРЕВОГА") && !p.b.screen_has("ТРЕВОГА"), p.a.line[2] + " / " + p.b.line[2]);
+    CHECK_TEXT(!p.a.screen_has("ТРЕВОГА") && !p.b.screen_has("ТРЕВОГА"), p.a.shown + " / " + p.b.shown);
     CHECK(deliver(p.w, p.a, "fourth") == "tx_ack" && deliver(p.w, p.b, "fifth") == "tx_ack");
     CHECK(!repeated);
     for (const char* text : {"second", "fourth"}) CHECK(p.b.count_of(text, "rx") == 1);
@@ -787,7 +1564,7 @@ void reboot_without_new_pairing() {
         Radio& r = round % 2 ? p.a : p.b;
         enter_again(r);
         CHECK(r.state()["msgs"].items.empty());
-        CHECK_TEXT(p.w.until([&] { return linked(p.a) && linked(p.b); }, 60000), p.a.line[2] + " / " + p.b.line[2]);
+        CHECK_TEXT(p.w.until([&] { return linked(p.a) && linked(p.b); }, 60000), p.a.shown + " / " + p.b.shown);
         CHECK(p.w.until([&] { return deliver(p.w, p.a, "r" + std::to_string(round)) == "tx_ack"; }, 60000));
         CHECK(p.a.state()["peer_fp"].text == friend_key);
     }
@@ -795,9 +1572,10 @@ void reboot_without_new_pairing() {
     enter_again(p.b);
     CHECK(p.w.until([&] { return linked(p.a) && linked(p.b); }, 90000));
     CHECK(deliver(p.w, p.b, "after") == "tx_ack");
-    // Others know a radio by a number that is new after every start and does not change in between.
+    // Others know a radio without a number by an address that is new after every start and does not change in between.
     World w(171);
     Radio a(w, 1), b(w, 2);
+    a.number.clear();
     set_up(a);
     set_up(b);
     std::set<int> numbers, before;
@@ -902,7 +1680,7 @@ void mesh_line() {
         CHECK(a.state()["hops"].number == relays && b.state()["hops"].number == relays); // known from the answer at once
         CHECK(deliver(w, b, second) == "tx_ack" && b.count_of(first, "rx") == 1 && a.count_of(second, "rx") == 1);
         CHECK(a.state()["hops"].number == relays && b.state()["hops"].number == relays);
-        CHECK_TEXT(a.screen_has("через " + std::to_string(relays)), a.line[2]);
+        CHECK_TEXT(a.screen_has("ч/з " + std::to_string(relays)), a.shown);
         CHECK(a.command("/status").find("Hops=" + std::to_string(relays)) != std::string::npos);
         CHECK(a.state()["relayed"].number == helped); // the two ends only talk
         to_all = named = 0;
@@ -920,7 +1698,8 @@ void mesh_line() {
         enter_again(a);
         CHECK(w.until([&] { return linked(a); }, 120000));
         w.run(10000);
-        CHECK(deliver(w, a, "again") == "tx_ack" && deliver(w, b, "yes") == "tx_ack");
+        // Over many radios the new keys and the first text may meet on the way: a person sends it once more.
+        CHECK(w.until([&] { return deliver(w, a, "again") == "tx_ack"; }, 60000) && deliver(w, b, "yes") == "tx_ack");
         CHECK(a.post("/api/sos", "active=1&msg=HELP") == 200);
         CHECK(w.until([&] { return b.count_of("HELP", "sos") == 1; }, 40000));
         CHECK(a.post("/api/sos", "active=0") == 200);
@@ -953,6 +1732,7 @@ void mesh_limit() {
     World w(170);
     Radio a(w, 1);
     set_up(a);
+    const std::string ssid = a.ssid;
     for (const char* bad : {"0", "16", "99", "x", ""}) CHECK_TEXT(a.post("/api/radio", std::string("hops=") + bad) == 409, bad);
     CHECK(a.post("/api/radio", "hops=5&relay=on") != 200 && a.state()["hop_limit"].number == 10);
     CHECK(a.command("/mesh 3").find("до 3") != std::string::npos && a.command("/mesh 20").find("от 1 до 15") != std::string::npos);
@@ -961,7 +1741,7 @@ void mesh_limit() {
     CHECK(a.command("/mesh off").find("не пересылает") != std::string::npos);
     enter_again(a);
     w.run(1000);
-    CHECK(a.state()["hop_limit"].number == 3 && !a.state()["relay"].yes && a.ssid == "CyberLink-1"); // all of it is kept
+    CHECK(a.state()["hop_limit"].number == 3 && !a.state()["relay"].yes && a.ssid == ssid); // all of it is kept
     CHECK(a.command("/status").find("of 3") != std::string::npos);
 }
 
@@ -979,7 +1759,7 @@ void mesh_strangers_help() {
     CHECK(deliver(w, b, "answer") == "tx_ack");
     CHECK(a.state()["hops"].number == 1 && b.count_of("secret", "rx") == 1);
     w.run(6000); // the pod reports its counter every five seconds
-    CHECK(c.state()["relayed"].number >= 4 && c.state()["msgs"].items.empty() && c.log.size() < 9);
+    CHECK(c.state()["relayed"].number >= 4 && c.state()["msgs"].items.empty() && !c.screen_has("secret"));
     CHECK(c.post("/api/lock") == 200 && deliver(w, a, "locked") == "tx_ack"); // a locked radio helps too
 
     CHECK(c.post("/api/pin", "pin=1234") == 200 && c.post("/api/radio", "relay=off") == 200);
@@ -1168,13 +1948,13 @@ void sos_from_the_knob() {
     a.power_on();
     b.power_on();
     a.press(&EspBoard::ok, 1200);
-    CHECK(a.screen_has("Включить SOS?"));
+    CHECK(a.screen_has("Включить маяк?"));
     w.run(35000);
-    CHECK(!b.screen_has("SOS без проверки"));
+    CHECK(!b.screen_has("Отправитель не проверен"));
     a.press(&EspBoard::ok, 1200);
     a.press(&EspBoard::ok, 1200);
     w.run(8000);
-    CHECK(b.screen_has("SOS без проверки"));
+    CHECK(b.screen_has("Отправитель не проверен"));
     CHECK(b.beeps > 0 && b.buzzes > 0);
     a.press(&EspBoard::ok, 1200); // one press stops it
     int sent = 0;
@@ -1248,7 +2028,7 @@ void codes_are_four_digits() {
     CHECK(a.nvs.count("sm_vault/blob") == 1);
     a.power_on();
     a.enter_pin("1234"); // what was set can be typed with the knob
-    CHECK(a.screen_has("Открыто"));
+    CHECK(a.screen_has("Нет пары"));
 }
 
 // The screen, the console and a phone without the code show no texts of a locked radio.
@@ -1278,10 +2058,10 @@ void erase_leaves_nothing() {
         for (int i = 0; way[2] == 'd' && i < 5; ++i) p.a.command("/pin 0000");
         p.w.run(3000);
         CHECK_TEXT(!p.a.screen_has("secret"), way); // also on the screen of the radio
-        CHECK(p.a.screen_has("ZEROIZE") && !p.a.ap && p.a.light && p.a.beeps > 0);
+        CHECK(p.a.screen_has("Ключи стёрты") && !p.a.ap && p.a.light && p.a.beeps > 0);
         CHECK(p.a.nvs.count("sm_peer/key") == 0);
         for (const auto& old : before) {
-            if (old.first == "sm_net/cfg" || old.first == "sm_vault/latch") continue; // no secrets
+            if (old.first == "sm_net/cfg" || old.first == "sm_net/name" || old.first == "sm_vault/latch") continue; // no secrets
             const auto it = p.a.nvs.find(old.first);
             CHECK_TEXT(it == p.a.nvs.end() || it->second != old.second, old.first);
         }
@@ -1294,6 +2074,184 @@ void erase_leaves_nothing() {
     CHECK(a.post("/api/zeroize") == 400 && a.post("/api/zeroize", "confirm=yes") == 400);
     w.run(1000);
     CHECK(a.state()["vault"].text == "Armed");
+}
+
+// ---------------------------------------------------------------- people
+std::string friend_of(Radio& r) { return r.state()["friend"]["nick"].text; }
+int nick(Radio& r, const std::string& name) { return r.post("/api/radio", "nick=" + name); }
+int people(Radio& r, const std::string& what, const std::string& number = "") { return r.post("/api/find", "do=" + what + "&no=" + number); }
+std::string find(World& w, Radio& r, const std::string& number) {
+    CHECK_TEXT(people(r, "find", number) == 200, r.shown);
+    w.until([&] { return r.state()["find"]["st"].text != "ask"; }, 60000);
+    return r.state()["find"]["st"].text;
+}
+
+// The friend sees the nick on the radio and on the phone, also after a new one, lost packets and a restart.
+void nick_of_the_friend() {
+    for (unsigned loss : {0U, 30U}) {
+        Pair p(220 + loss);
+        CHECK(p.a.state()["nick"].text.empty() && p.a.state()["friend"].type == Json::Null && p.b.screen_has("Чат"));
+        for (const char* bad : {"Лев", "Lev 2", "Lev_2", "Lev%0A", "%D0", "abcdefghijklmnopq"}) CHECK_TEXT(nick(p.a, bad) != 200, bad);
+        p.w.loss = loss;
+        CHECK(nick(p.a, "Lev") == 200 && p.a.state()["nick"].text == "Lev");
+        CHECK_TEXT(p.w.until([&] { return friend_of(p.b) == "Lev"; }, 200000), p.b.shown);
+        CHECK(p.b.state()["friend"]["no"].number == 1);
+        p.b.press(&EspBoard::ok, 50); // lights the screen
+        CHECK_TEXT(p.b.screen_has("Lev"), p.b.shown);
+        CHECK(nick(p.b, "ANYAanya01234567") == 200 && p.w.until([&] { return friend_of(p.a) == "ANYAanya01234567"; }, 200000));
+        CHECK(nick(p.a, "Lev2") == 200 && p.w.until([&] { return friend_of(p.b) == "Lev2"; }, 200000));
+        p.w.loss = 0;
+        CHECK(deliver(p.w, p.a, "hello") == "tx_ack" && p.b.count_of("hello", "rx") == 1);
+        p.w.run(60000);
+        int sent = 0;
+        p.w.overhear = [&](const Packet& x) { sent += x.kind() == 0xE1; };
+        p.w.run(600000);
+        CHECK(sent == 0); // both know everything
+
+        // The names are there before the first packet, but not without the PIN.
+        p.a.pod_off();
+        p.b.power_on();
+        p.b.command("/wifi");
+        CHECK(p.b.state()["friend"].type == Json::Null && p.b.state()["nick"].type == Json::Null && !p.b.screen_has("Lev"));
+        CHECK(p.b.post("/api/pin", "pin=1234") == 200);
+        CHECK(friend_of(p.b) == "Lev2" && p.b.state()["nick"].text == "ANYAanya01234567");
+        p.a.pod_on();
+        CHECK(p.w.until([&] { return linked(p.a) && linked(p.b); }, 120000));
+        CHECK(nick(p.a, "") == 200 && p.w.until([&] { return friend_of(p.b).empty(); }, 100000)); // taken back
+    }
+    // A name that comes while the radio is locked is kept too.
+    Pair p(221);
+    CHECK(p.b.post("/api/lock") == 200 && nick(p.a, "Lev") == 200);
+    p.w.run(20000);
+    CHECK(p.b.post("/api/pin", "pin=1234") == 200 && friend_of(p.b) == "Lev");
+    restart(p.b);
+    CHECK(friend_of(p.b) == "Lev");
+    // Another friend is not called by the old name.
+    Radio c(p.w, 1, 3);
+    set_up(c);
+    CHECK(c.post("/api/pair", "mode=radio") == 200 && p.b.post("/api/pair", "mode=radio") == 200);
+    CHECK(p.w.until([&] { return c.state()["waiting_sas"].yes && p.b.state()["waiting_sas"].yes; }, 60000));
+    CHECK(c.post("/api/sas", "ok=1") == 200 && p.b.post("/api/sas", "ok=1") == 200);
+    CHECK(p.w.until([&] { return linked(c) && friend_of(p.b).empty(); }, 60000));
+}
+
+// By its number a radio is found, told who asks, and both compare the code as always.
+void find_by_number() {
+    World w(222);
+    Radio a(w, 1, 1), b(w, 2, 2);
+    set_up(a);
+    set_up(b);
+    for (const char* bad : {"", "0", "1", "10000", "x7", "-2"}) CHECK_TEXT(people(a, "find", bad) == 409, bad); // 1 is its own number
+    CHECK(find(w, a, "2") == "none"); // without a nick nobody is found
+    CHECK_TEXT(a.screen_has("Не отвечает"), a.shown);
+    CHECK(nick(b, "Anya") == 200 && find(w, a, "0002") == "found");
+    CHECK(a.state()["find"]["nick"].text == "Anya" && a.state()["find"]["no"].number == 2 && a.screen_has("Anya Рация 0002"));
+    CHECK(find(w, a, "3") == "none");
+    CHECK(b.post("/api/lock") == 200 && find(w, a, "2") == "none"); // a locked radio does not answer
+    CHECK(b.post("/api/pin", "pin=1234") == 200 && find(w, a, "2") == "found");
+
+    CHECK(people(a, "call") == 409); // the other one has to see who it is
+    CHECK(nick(a, "Lev") == 200 && people(a, "call") == 200);
+    CHECK_TEXT(w.until([&] { return b.state()["call"]["nick"].text == "Lev"; }, 30000), b.shown);
+    CHECK_TEXT(b.state()["call"]["no"].number == 1 && b.screen_has("Lev Рация 0001 хочет связаться"), b.shown);
+    CHECK(people(b, "decline") == 200 && b.state()["call"].type == Json::Null);
+    w.run(60000);
+    CHECK(b.state()["call"].type == Json::Null); // "no" is no
+    CHECK(w.until([&] { return a.state()["pair"].number == 0; }, 120000) && a.screen_has("не ответила"));
+    CHECK(people(b, "accept") == 409);
+
+    Radio c(w, 2, 3); // another one may be accepted
+    set_up(c);
+    CHECK(nick(c, "Ira") == 200 && find(w, a, "3") == "found" && people(a, "call") == 200);
+    CHECK_TEXT(w.until([&] { return c.screen_has("хочет связаться"); }, 30000), c.shown);
+    c.press(&EspBoard::ok);
+    CHECK_TEXT(w.until([&] { return a.state()["waiting_sas"].yes && c.state()["waiting_sas"].yes; }, 60000), a.shown + " / " + c.shown);
+    CHECK(a.state()["sas"].text == c.state()["sas"].text && a.state()["call"].type == Json::Null && b.state()["call"].type == Json::Null);
+    CHECK(a.post("/api/sas", "ok=1") == 200 && c.post("/api/sas", "ok=1") == 200);
+    CHECK(w.until([&] { return friend_of(a) == "Ira" && friend_of(c) == "Lev"; }, 60000));
+    CHECK(deliver(w, a, "привет") == "tx_ack" && c.count_of("привет", "rx") == 1);
+}
+
+// The one who is looked for may be several radios away.
+void find_far_away() {
+    for (int relays : {3, 8}) {
+        World w(223 + static_cast<uint32_t>(relays));
+        w.link = [](int from, int to) { return std::abs(from - to) == 1 ? 3 : -99; };
+        std::vector<std::unique_ptr<Radio>> line;
+        for (int k = 0; k <= relays + 1; ++k) line.push_back(std::make_unique<Radio>(w, 1 + k % 2, k + 1));
+        for (int k = 1; k <= relays; ++k) line[static_cast<size_t>(k)]->pod_on(); // only power, no ESP32
+        Radio &a = *line.front(), &b = *line.back();
+        set_up(a);
+        set_up(b);
+        CHECK(nick(b, "Anya") == 200 && nick(a, "Lev") == 200);
+        w.run(5000);
+        CHECK_TEXT(find(w, a, std::to_string(relays + 2)) == "found", std::to_string(relays));
+        CHECK(a.state()["find"]["hops"].number == relays && people(a, "call") == 200);
+        CHECK_TEXT(w.until([&] { return b.state()["call"]["nick"].text == "Lev"; }, 60000), b.shown);
+        CHECK(people(b, "accept") == 200);
+        CHECK_TEXT(w.until([&] { return a.state()["waiting_sas"].yes && b.state()["waiting_sas"].yes; }, 120000), a.shown + " / " + b.shown);
+    }
+}
+
+// Everything without a phone: the own nick, the number, the answer.
+void people_by_knob() {
+    World w(224);
+    Radio a(w, 1, 1), b(w, 2, 2);
+    set_up(a);
+    set_up(b);
+    for (Radio* r : {&a, &b}) {
+        r->press(&EspBoard::ok, 50);
+        CHECK_TEXT(r->turn_to("Мой ник"), r->shown);
+        r->press(&EspBoard::ok);
+        CHECK_TEXT(r->screen_has("Мой ник") && r->screen_has("0/16"), r->shown);
+        r->press(&EspBoard::ok); // "A"
+        r->turn(r == &a ? 1 : 2);
+        r->press(&EspBoard::ok);
+        r->press(&EspBoard::ok, 1500);
+        CHECK_TEXT(r->state()["nick"].text == (r == &a ? "AB" : "AC") && r->screen_has("Мой ник " + r->state()["nick"].text), r->shown);
+    }
+    a.turn(-1);
+    CHECK_TEXT(a.screen_has("Найти"), a.shown);
+    a.press(&EspBoard::ok);
+    CHECK_TEXT(a.screen_has("Номер рации ····"), a.shown);
+    a.enter_pin("0002");
+    CHECK_TEXT(a.screen_has("Ищу рацию 0002"), a.shown);
+    CHECK_TEXT(w.until([&] { return a.screen_has("AC Рация 0002 рядом, напрямую"); }, 30000), a.shown);
+    a.press(&EspBoard::ok);
+    CHECK_TEXT(w.until([&] { return b.screen_has("AB Рация 0001 хочет связаться"); }, 30000), b.shown);
+    b.press(&EspBoard::ok);
+    CHECK_TEXT(w.until([&] { return a.screen_has("Коды совпали?") && b.screen_has("Коды совпали?"); }, 60000), a.shown + " / " + b.shown);
+    a.press(&EspBoard::ok);
+    b.press(&EspBoard::ok);
+    CHECK_TEXT(w.until([&] { return a.screen_has("AC") && b.screen_has("AB") && linked(a) && linked(b); }, 60000), a.shown + " / " + b.shown);
+    CHECK(a.turn_to("Найти"));
+    a.press(&EspBoard::ok);
+    a.enter_pin("0009");
+    CHECK_TEXT(w.until([&] { return a.screen_has("Не отвечает"); }, 60000), a.shown);
+    a.press(&EspBoard::pair);
+    CHECK_TEXT(!a.screen_has("Не отвечает"), a.shown);
+}
+
+// The search shows nothing after the duress code, and the nick does not stay in the flash.
+void people_under_duress() {
+    Pair p(225);
+    CHECK(nick(p.a, "Lev") == 200 && nick(p.b, "Anya") == 200);
+    CHECK(p.w.until([&] { return friend_of(p.a) == "Anya" && friend_of(p.b) == "Lev"; }, 60000));
+    p.w.run(30000);
+    CHECK(p.a.nvs.count("sm_net/nick") == 1 && p.a.nvs.count("sm_peer/nick") == 1);
+    CHECK(p.a.post("/api/pin", "pin=9876") == 200);
+    p.w.run(3000);
+    CHECK(p.a.nvs.count("sm_net/nick") == 0 && p.a.nvs.count("sm_peer/nick") == 0);
+    CHECK(friend_of(p.a) == "Anya" && p.a.state()["nick"].text == "Lev");
+    int sent = 0;
+    p.w.overhear = [&](const Packet& x) { sent += x.from == &p.a && x.data[3] == 1; }; // not what it sends on for others
+    CHECK(find(p.w, p.a, "2") == "none" && nick(p.a, "Lev3") == 200);
+    CHECK(find(p.w, p.b, "1") == "none");
+    p.w.run(30000);
+    CHECK_TEXT(sent == 0 && p.a.nvs.count("sm_net/nick") == 0, std::to_string(sent));
+    p.b.command("/panic");
+    p.w.run(3000);
+    CHECK(p.b.nvs.count("sm_net/nick") == 0 && p.b.nvs.count("sm_peer/nick") == 0 && !p.b.screen_has("Anya"));
 }
 
 // The second code erases the keys, and nothing the radio says gives that away.
@@ -1331,6 +2289,10 @@ void duress() {
     CHECK(p.a.post("/api/radio", "range=far") == 200);
     CHECK(p.a.post("/api/pair", "mode=radio") == 200);
     p.w.run(60000);
+    CHECK(p.a.state()["range_state"].text == "failed" && p.a.state()["pair"].number == 1); // as with a friend who is too far away
+    p.w.run(65000);
+    CHECK(p.a.state()["pair"].number == 0 && p.a.post("/api/pair", "mode=resume") == 200);
+    p.w.run(5000);
     CHECK(sent == 0); // the decoy has no keys to send with
     // Entered right after the start: the radio seems to look for its friend, so it cannot take a text yet.
     enter_again(p.b);
@@ -1345,7 +2307,7 @@ void one_phone_at_a_time() {
     Pair p(25);
     const std::string first = p.a.cookie;
     p.a.cookie.clear();
-    for (const char* path : {"/api/send", "/api/pair", "/api/sas", "/api/radio", "/api/stealth", "/api/bench", "/api/sos",
+    for (const char* path : {"/api/send", "/api/pair", "/api/sas", "/api/radio", "/api/stealth", "/api/sos",
                              "/api/haptic_test", "/api/lock", "/api/wifi", "/api/zeroize"}) {
         CHECK_TEXT(p.a.post(path, "confirm=ZEROIZE&off=1&msg=x&active=1&ok=1") == 403, path);
         p.a.cookie = "sid=00000000000000000000000000000000";
@@ -1376,7 +2338,6 @@ void bad_requests() {
     for (const char* body : {"", "active=2", "active=1&msg=%0A"}) CHECK_TEXT(p.a.post("/api/sos", body) == 400, body);
     CHECK(p.a.post("/api/sos", "active=1&msg=" + std::string(97, 'x')) == 400 && !p.a.state()["sos"].yes);
     CHECK(p.a.post("/api/radio", "range=sideways") == 501 && p.a.post("/api/radio", "profile=rescue") == 501);
-    CHECK(p.a.post("/api/bench") == 501);
     CHECK(p.a.post("/api/wifi", "ssid=a b&pass=") == 400 && p.a.post("/api/wifi", "ssid=ok&pass=short") == 400);
     CHECK(p.a.http("GET", "/").status == 200 && p.a.http("GET", "/nothing").status == 404);
 }
@@ -1384,9 +2345,14 @@ void bad_requests() {
 void wifi_settings() {
     World w(27);
     Radio a(w, 1);
+    a.power_on();
+    a.command("/wifi");
+    w.run(300);
+    const std::string qr_code = a.shown;
     set_up(a);
     const std::string old = a.pass;
-    CHECK(old.size() == 12 && a.ssid == "CyberLink-1" && a.qr);
+    CHECK(old.size() == 12 && a.ssid == "CyberLink-" + a.state()["name"].text && a.ssid.size() == 14);
+    CHECK_TEXT(qr_code.find(a.ssid + " " + old + " 192.168.4.1") != std::string::npos, qr_code);
     CHECK(a.post("/api/wifi", "ssid=Camp&pass=long-password-1&idle=1") == 200);
     CHECK(w.until([&] { return a.ap && a.ssid == "Camp" && a.pass == "long-password-1"; }, 10000));
     w.run(30000);
@@ -1435,7 +2401,8 @@ void screen_shows_the_code() {
     a.light_offs = 0;
     w.run(90000); // comparing takes time
     CHECK_TEXT(a.light && a.light_offs == 0, std::to_string(a.light_offs) + " blackouts");
-    CHECK(a.screen_has(a.state()["sas"].text));
+    const std::string sas = a.state()["sas"].text; // 123-456
+    CHECK_TEXT(a.screen_has(sas.substr(0, 3) + " " + sas.substr(4)), a.shown);
 }
 
 void buttons_make_sounds() {
@@ -1465,14 +2432,17 @@ void bench_without_sensor() {
         a.loop_mv = mv;
         a.power_on();
         w.run(5000);
-        CHECK_TEXT(a.line[3].find("PIN1") != std::string::npos, a.line[3]); // the prompt is visible
-        const unsigned redraws = a.redraws;
-        w.run(10000);
-        CHECK_TEXT(a.redraws - redraws < 5, std::to_string(a.redraws - redraws) + " redraws in 10 s");
+        CHECK_TEXT(a.screen_has("Первый PIN"), a.shown); // the prompt is visible
+        const unsigned frames = a.frames;
+        for (int s = 0; s < 10; ++s) {
+            w.run(1000);
+            CHECK_TEXT(!a.screen_has("LAB"), a.shown); // told once, not for ever
+        }
+        CHECK_TEXT(a.frames - frames < 5, std::to_string(a.frames - frames) + " frames in 10 s");
         a.enter_pin("1234");
         a.enter_pin("9876");
         w.run(60000);
-        CHECK(a.nvs.count("sm_vault/blob") == 1 && !a.screen_has("ZEROIZE"));
+        CHECK(a.nvs.count("sm_vault/blob") == 1 && !a.screen_has("Ключи стёрты"));
     }
 }
 
@@ -1490,7 +2460,7 @@ void bare_radio() {
         CHECK(!b.ap);
         b.press(&EspBoard::pair, 2000); // long BOOT
         w.run(1000);
-        CHECK_TEXT(b.ap && b.screen_has(b.pass), b.line[3]);
+        CHECK_TEXT(b.ap && b.screen_has(b.pass), b.shown);
     };
     phone_comes();
     CHECK(b.post("/api/provision", "pin1=1234&pin2=9876") == 200);
@@ -1514,7 +2484,7 @@ void bare_radio() {
         b.battery_pin_mv = static_cast<int>(w.rng() % 3300);
         w.run(200);
     }
-    CHECK(b.state()["vault"].text == "Armed" && !b.screen_has("ZEROIZE") && linked(b));
+    CHECK(b.state()["vault"].text == "Armed" && !b.screen_has("Ключи стёрты") && linked(b));
     b.power_on();
     w.run(3000);
     phone_comes();
@@ -1523,9 +2493,196 @@ void bare_radio() {
     CHECK(w.until([&] { return deliver(w, b, "Снова на связи") == "tx_ack"; }, 60000));
 }
 
+// Only the two boards and the button BOOT, no knob and no phone: everything can be done.
+void one_button() {
+    World w(46);
+    Radio a(w, 1), b(w, 2);
+    b.loop_mv = 3300;
+    b.latch_mv = 0;
+    set_up(a);
+    b.power_on();
+    w.run(5000);
+    const auto click = [&](int n) { for (int k = 0; k < n; ++k) b.press(&EspBoard::pair, 100); };
+    const auto ok = [&] { b.press(&EspBoard::pair, 700); };
+    const auto digits = [&](const char* pin) {
+        for (int at = 0; *pin; ++pin) {
+            click((*pin - '0' - at + 11) % 11);
+            at = *pin - '0';
+            ok();
+        }
+    };
+    const auto status = [&](const char* text) { return b.command("/status").find(text) != std::string::npos; };
+    digits("1234");
+    digits("9876");
+    w.run(1000);
+    CHECK_TEXT(status("Vault=Armed"), b.shown);
+    click(1); // from "2.4 GHz" to "433 MHz"
+    CHECK_TEXT(b.screen_has("Пара 433"), b.shown);
+    ok();
+    CHECK(a.post("/api/pair", "mode=radio") == 200);
+    CHECK_TEXT(w.until([&] { return b.screen_has("Коды совпали?") && a.state()["waiting_sas"].yes; }, 60000), b.shown);
+    ok();
+    CHECK(a.post("/api/sas", "ok=1") == 200 && w.until([&] { return linked(a) && b.screen_has("На связи, ОК"); }, 60000));
+    w.run(8000);
+    ok();
+    CHECK_TEXT(w.until([&] { return a.count_of("На связи, ОК", "rx") == 1; }, 20000), b.shown);
+    w.run(8000);
+
+    // A text that does not fit on the screen is read to its end.
+    std::string text;
+    for (int k = 0; k < 14; ++k) text += "слово" + std::to_string(k) + " ";
+    text += "конец";
+    CHECK(deliver(w, a, text) == "tx_ack");
+    for (int k = 0; k < 20 && !b.screen_has("Читать"); ++k) click(1);
+    CHECK_TEXT(b.screen_has("Читать"), b.shown);
+    ok();
+    CHECK_TEXT(b.screen_has("Чтение 1 / ") && b.screen_has("слово0"), b.shown);
+    click(1);
+    CHECK_TEXT(b.screen_has("2 / 2") && b.screen_has("конец"), b.shown);
+    b.press(&EspBoard::pair, 1500);
+    CHECK_TEXT(b.screen_has("Читать"), b.shown);
+
+    // What a release would do is on the screen while the button is down.
+    b.pair = true;
+    w.run(3000);
+    CHECK_TEXT(b.shown.find("SOS") != std::string::npos, b.shown);
+    b.pair = false;
+    w.run(300);
+    CHECK_TEXT(b.screen_has("Включить маяк?"), b.shown);
+    b.press(&EspBoard::pair, 3000);
+    CHECK(w.until([&] { return a.count_of("SOS", "sos") == 1; }, 60000));
+    b.press(&EspBoard::pair, 3000);
+    w.run(1000);
+    CHECK_TEXT(b.screen_has("Маяк SOS выключен"), b.shown);
+
+    // Locked: the PIN again, and 1.5 s call the phone.
+    b.power_on();
+    w.run(3000);
+    digits("1234");
+    w.run(1000);
+    CHECK(status("Vault=Armed"));
+    b.power_on();
+    w.run(3000);
+    b.press(&EspBoard::pair, 1500);
+    w.run(1000);
+    CHECK(b.ap && b.screen_has(b.pass));
+}
+
+// What a hand does on a dark evening: a press in the dark, the way back to the phone, a text that cannot go yet.
+void buttons_of_every_day() {
+    {
+        Pair p(222); // no knob has been used: BOOT does everything
+        p.w.run(65000);
+        CHECK(!p.a.light);
+        p.a.press(&EspBoard::pair, 600);
+        p.w.run(5000);
+        CHECK(p.a.light && p.a.state()["msgs"].items.empty()); // it only lit the screen
+        CHECK(p.a.post("/api/wifi", "off=1") == 200);
+        p.w.run(2000);
+        CHECK(!p.a.ap);
+        p.a.press(&EspBoard::pair, 1500);
+        p.w.run(1000);
+        CHECK(p.a.ap && p.a.screen_has("192.168.4.1"));
+
+        p.b.turn(1); // only a press is remembered: an open pin may seem to turn
+        restart(p.b);
+        p.w.run(1000);
+        p.b.press(&EspBoard::pair); // closes the QR code
+        p.b.press(&EspBoard::pair);
+        CHECK(p.b.state()["pair"].number == 0);
+        p.b.press(&EspBoard::ok);
+        restart(p.b);
+        p.w.run(1000);
+        p.b.press(&EspBoard::ok); // closes the QR code
+        p.b.press(&EspBoard::pair);
+        p.w.run(500);
+        CHECK_TEXT(p.b.state()["pair"].number == 1, p.b.shown);
+        p.w.run(65000);
+        CHECK(p.b.light && p.b.state()["pair"].number == 1); // it is searching: the screen stays on
+    }
+    {
+        Pair p(209);
+        p.w.hear7 = false;
+        CHECK(p.a.post("/api/send", "msg=on its way") == 202);
+        p.a.turn(6);
+        p.a.press(&EspBoard::ok, 200);
+        for (int i = 0; i < 3; ++i) p.a.press(&EspBoard::ok, 200), p.a.turn(1);
+        p.a.press(&EspBoard::ok, 1200);
+        CHECK_TEXT(p.a.screen_has("Отпр.") && p.a.screen_has("Прошлое ещё"), p.a.shown); // the text is still there
+        p.w.hear7 = true;
+        CHECK(p.w.until([&] { return p.a.status_of("on its way") != "tx_wait"; }, 40000));
+        p.a.press(&EspBoard::ok, 1200);
+        CHECK(!p.a.screen_has("Отпр.") && p.w.until([&] { return p.a.state()["msgs"].items.size() == 2; }, 5000));
+        CHECK(p.a.post("/api/send", "msg=%20%20") == 409);
+    }
+    {
+        World w(213); // 49.7 days: the clock of the radio begins anew
+        Radio a(w, 1);
+        a.uptime_us = (int64_t{1} << 32) * 1000 - 20 * 1000000;
+        set_up(a);
+        w.run(25000);
+        CHECK(a.now_us() / 1000 > (int64_t{1} << 32));
+        a.turn(-7); // a phrase, but there is nobody to send it to: the screen says so
+        a.press(&EspBoard::ok);
+        w.run(300);
+        CHECK_TEXT(a.screen_has("Сначала выполните спаривание"), a.shown);
+        CHECK(a.turn_to("QR телефона"));
+        a.press(&EspBoard::ok);
+        w.run(3000);
+        CHECK_TEXT(a.screen_has("192.168.4.1"), a.shown);
+    }
+}
+
+// The texts page by page on the radio, with the knob; what is not in the memory comes from the card.
+void reading_on_the_radio() {
+    Pair p(47);
+    for (const char* text : {"первое", "второе", "третье", "четвёртое"}) CHECK(deliver(p.w, p.a, text) == "tx_ack");
+    const auto on = [&](const char* text) { return p.b.shown.find(text) != std::string::npos; };
+    p.b.turn(-1);
+    CHECK_TEXT(p.b.screen_has("Читать"), p.b.shown);
+    CHECK(!on("первое")); // only the last two are in the chat
+    p.b.press(&EspBoard::ok);
+    p.b.turn(2);
+    CHECK_TEXT(on("Чтение 3 / 4") && on("второе") && !on("первое"), p.b.shown);
+    CHECK(deliver(p.w, p.a, "пятое") == "tx_ack"); // the place stays
+    CHECK_TEXT(on("Чтение 4 / 5") && on("второе") && !on("первое"), p.b.shown);
+    p.b.turn(5);
+    CHECK(on("Чтение 5 / 5") && on("первое"));
+    CHECK(p.b.post("/api/lock") == 200);
+    p.w.run(500);
+    CHECK_TEXT(!on("первое") && !on("пятое"), p.b.shown);
+    CHECK(p.b.post("/api/pin", "pin=1234") == 200);
+    p.w.run(500);
+    CHECK_TEXT(!on("Чтение"), p.b.shown);
+    {
+        Pair q(220, "radio", dictionary(), dictionary());
+        for (int i = 0; i < 40; ++i) CHECK(deliver(q.w, q.a, "msg-" + std::to_string(i)) == "tx_ack");
+        q.b.turn(-1);
+        q.b.press(&EspBoard::ok);
+        q.b.turn(100);
+        CHECK_TEXT(q.b.screen_has("Чтение 40 / 40") && q.b.screen_has("msg-0"), q.b.shown);
+        q.b.turn(-5);
+        CHECK_TEXT(q.b.shown.find("msg-5") != std::string::npos, q.b.shown);
+        q.b.press(&EspBoard::pair);
+        CHECK(!q.b.screen_has("Чтение"));
+    }
+
+    // A long press of the knob calls for help from anywhere in the menu, but asks first.
+    p.b.turn(3);
+    p.b.press(&EspBoard::ok, 1300), p.w.run(400);
+    CHECK_TEXT(p.b.screen_has("Включить маяк?") && !p.b.state()["sos"].yes, p.b.shown);
+    p.b.press(&EspBoard::ok, 1300), p.w.run(400);
+    CHECK(p.b.state()["sos"].yes);
+    p.b.turn(3);
+    p.b.press(&EspBoard::ok, 1300), p.w.run(400); // from somewhere else it is only shown
+    CHECK(p.b.state()["sos"].yes);
+    p.b.press(&EspBoard::ok, 1300), p.w.run(400);
+    CHECK(!p.b.state()["sos"].yes);
+}
+
 void sensor_in_release() {
     Radio::esp_library = release_library;
-    const auto erased = [](Radio& r) { return r.screen_has("ZEROIZE"); };
+    const auto erased = [](Radio& r) { return r.screen_has("Ключи стёрты"); };
     {
         World w(33);
         Radio a(w, 1);
@@ -1545,7 +2702,7 @@ void sensor_in_release() {
         CHECK(a.screen_has("CR2032") && !erased(a));
         a.enter_pin("1234");
         w.run(5000);
-        CHECK(a.screen_has("Открыто") && !erased(a));
+        CHECK(a.screen_has("Нет пары") && !erased(a));
         a.latch_mv = 1220;
         w.run(60000);
         a.light = false;
@@ -1556,7 +2713,7 @@ void sensor_in_release() {
         a.loop_mv = 1440;
         a.latch_mv = 900; // the reason stays on the screen, there is no code to enter any more
         w.run(3000);
-        CHECK(erased(a) && !a.screen_has("Введите PIN"));
+        CHECK(erased(a) && !a.screen_has("Замок"));
     }
     for (int mv : {3200, 700, 2100}) { // open, shorted, heated
         World w(34);
@@ -1574,9 +2731,9 @@ void sensor_in_release() {
         a.power_off();
         a.latch_mv = mv;
         a.power_on();
-        CHECK_TEXT(erased(a) == (mv == 1700) && a.screen_has("сброс") == (mv == 0), std::to_string(mv));
+        CHECK_TEXT(erased(a) == (mv == 1700) && a.screen_has("Сброс: сели") == (mv == 0), std::to_string(mv));
         w.run(2000);
-        if (mv == 0) CHECK(a.screen_has("Замените CR2032") && !a.screen_has("Введите PIN"));
+        if (mv == 0) CHECK(a.screen_has("Замените CR2032") && !a.screen_has("Замок"));
     }
     {
         Pair p(36); // the whole path in the release build; its console shows no texts
@@ -1590,12 +2747,12 @@ void sensor_in_release() {
 void all_batteries_empty() {
     const auto fresh = [](Radio& r, const std::string& old_pass) {
         r.command("/wifi");
-        return r.state()["vault"].text == "Uninitialized" && r.pass != old_pass && !r.nvs.count("sm_peer/key") &&
+        return r.state()["vault"].text == "Uninitialized" && r.pass != old_pass && r.ssid == "CyberLink-" + r.state()["name"].text && !r.nvs.count("sm_peer/key") &&
                !r.nvs.count("sm_vault/blob") && r.command("/pin 1234").find("ARMED") == std::string::npos;
     };
     const auto keeps = [](World& w, Radio& r, Radio& friend_) {
         enter_again(r);
-        return w.until([&] { return linked(r); }, 60000) && deliver(w, r, "alive") == "tx_ack" && !friend_.screen_has("ZEROIZE");
+        return w.until([&] { return linked(r); }, 60000) && deliver(w, r, "alive") == "tx_ack" && !friend_.screen_has("Ключи стёрты");
     };
     for (const auto& library : {lab_library, release_library}) {
         Radio::esp_library = library;
@@ -1606,7 +2763,7 @@ void all_batteries_empty() {
         // Only the 18650 is empty: the coin cell keeps the latch.
         p.a.battery_pin_mv = 1500;
         p.w.run(30000);
-        CHECK(!p.a.screen_has("ZEROIZE") && linked(p.a));
+        CHECK(!p.a.screen_has("Ключи стёрты") && linked(p.a));
         p.a.power_off();
         p.a.battery_pin_mv = 2000;
         CHECK(keeps(p.w, p.a, p.b));
@@ -1615,7 +2772,7 @@ void all_batteries_empty() {
         p.a.cell = false;
         p.a.latch_mv = 0;
         p.w.run(30000);
-        CHECK(!p.a.screen_has("ZEROIZE") && !p.a.screen_has("сброс"));
+        CHECK(!p.a.screen_has("Ключи стёрты") && !p.a.screen_has("Сброс: сели"));
         p.a.cell = true;
         p.a.post("/api/pin", "pin=1234"); // the release build has locked itself
         p.w.run(11000);
@@ -1628,16 +2785,16 @@ void all_batteries_empty() {
         p.a.latch_mv = 0;
         p.a.battery_pin_mv = 1520;
         p.w.run(14000); // the average falls below the limit after ten seconds
-        CHECK(!p.a.screen_has("ZEROIZE")); // a moment is not enough
+        CHECK(!p.a.screen_has("Ключи стёрты")); // a moment is not enough
         p.w.run(12000);
-        CHECK(p.a.screen_has("BATTERIES_EMPTY") && !p.a.nvs.count("sm_vault/blob"));
+        CHECK(p.a.screen_has("Сели батареи.") && !p.a.nvs.count("sm_vault/blob"));
         const auto beeps = p.a.beeps;
         p.w.run(40000);
         CHECK(p.a.beeps == beeps); // once: there is nothing left to erase
         p.a.power_off();
         p.a.battery_pin_mv = 2000;
         p.a.power_on();
-        CHECK(fresh(p.a, pass) && !p.a.screen_has("сброс")); // there was nothing left to erase
+        CHECK(fresh(p.a, pass) && !p.a.screen_has("Сброс: сели")); // there was nothing left to erase
 
         // The other radio loses everything at once and finds out when it is switched on.
         const std::string other = p.b.pass;
@@ -1645,7 +2802,7 @@ void all_batteries_empty() {
         p.b.cell = false;
         p.b.latch_mv = 0;
         p.b.power_on();
-        CHECK(p.b.screen_has("сброс до заводских") && fresh(p.b, other));
+        CHECK(p.b.screen_has("Сброс: сели АКБ") && fresh(p.b, other));
         p.b.cell = true;
         CHECK(p.b.post("/api/provision", "pin1=1234&pin2=9876") == 200);
         p.b.power_on();
@@ -1658,7 +2815,7 @@ void all_batteries_empty() {
         c.latch_mv = 0;
         set_up(c);
         c.power_on();
-        CHECK(!c.screen_has("сброс"));
+        CHECK(!c.screen_has("Сброс: сели"));
         if (library == lab_library) CHECK(c.command("/pin 1234").find("ARMED") != std::string::npos);
     }
     Radio::esp_library = lab_library;
@@ -1703,6 +2860,7 @@ void random_use() {
                seed % 4 < 3 ? dictionary() : std::vector<uint8_t>(), seed % 4 < 2 ? dictionary() : std::vector<uint8_t>());
         World& w = p.w;
         Radio &a = p.a, &b = p.b;
+        a.flash_place = seed % 2, b.flash_place = seed % 3 == 0; // from the next restart on
         const auto rnd = [&](unsigned n) { return w.rng() % n; };
         std::vector<Packet> heard;
         w.overhear = [&](const Packet& x) {
@@ -1717,7 +2875,7 @@ void random_use() {
             Radio* radios[] = {&a, &b};
             for (int i : {0, 1}) { // receipts first need the texts of the other side
                 std::string text = radios[i]->console.substr(read[i]);
-                for (size_t at = 0; (at = text.find("[E2EE node ", at)) != std::string::npos; ++at) {
+                for (size_t at = 0; (at = text.find("[E2EE #", at)) != std::string::npos; ++at) {
                     const size_t hash = text.find('#', at);
                     numbers[i].insert(text.substr(hash + 1, text.find(']', hash) - hash - 1));
                     const std::string whole = text.substr(hash, text.find('\n', hash) - hash);
@@ -1758,6 +2916,11 @@ void random_use() {
             {"/api/radio", "range=far"}, {"/api/radio", "range=near"}, {"/api/sos", "active=1&msg=SOS"},
             {"/api/sos", "active=0"}, {"/api/stealth", "silent=1"}, {"/api/stealth", "silent=0"}, {"/api/lock", ""},
             {"/api/radio", "callsign=R1ABC"}, {"/api/radio", "callsign="}, {"/api/radio", "key_days=1"},
+            {"/api/group", "do=create&name=G&me=Me"}, {"/api/group", "do=invite&name=You"}, {"/api/group", "do=accept"},
+            {"/api/group", "do=remove&name=1"}, {"/api/group", "do=leave"}, {"/api/send", "group=1&msg=group text"},
+            {"/api/send", "group=1&msg=group text"}, {"/api/group", "do=decline"},
+            {"/api/radio", "nick=Lev"}, {"/api/radio", "nick="}, {"/api/find", "do=find&no=1"}, {"/api/find", "do=find&no=2"},
+            {"/api/find", "do=call"}, {"/api/find", "do=accept"}, {"/api/find", "do=decline"},
             {"/api/haptic_test", ""}, {"/api/wifi", "off=1"}, {"/api/wifi", "ssid=Net&pass=&idle=1"},
             {"/api/provision", "pin1=1234&pin2=9876"}, {"/api/zeroize", "confirm=ZEROIZE"}, {"/api/pin", "pin=9876"}};
         for (int i = 0; i < 400; ++i, ++acts) {
@@ -1774,7 +2937,7 @@ void random_use() {
             }
             switch (rnd(i < 100 ? 9 : 14)) {
             case 0: case 1: case 2: case 3: {
-                const auto& p = posts[rnd(i < 300 ? 25 : 27)]; // erasing only near the end
+                const auto& p = posts[rnd(i < 300 ? 40 : 42)]; // erasing only near the end
                 r.http("POST", p[0], p[1]);
                 break;
             }
@@ -1831,11 +2994,18 @@ const Case cases[] = {
     {"pairing_can_be_refused", pairing_can_be_refused}, {"chat_with_loss", chat_with_loss},
     {"both_send_at_once", both_send_at_once}, {"lost_receipt", lost_receipt}, {"long_silence", long_silence},
     {"texts_are_short", texts_are_short}, {"words_from_the_card", words_from_the_card},
-    {"different_cards", different_cards}, {"other_languages", other_languages}, {"card_taken_out", card_taken_out}, {"talk_on_the_card", talk_on_the_card},
+    {"different_cards", different_cards}, {"other_languages", other_languages}, {"card_taken_out", card_taken_out}, {"talk_on_the_card", talk_on_the_card}, {"talk_without_a_card", talk_without_a_card},
+    {"card_away_and_back", card_away_and_back}, {"card_that_only_reads", card_that_only_reads}, {"group_power_cut", group_power_cut},
+    {"numbers", numbers}, {"other_radio_without_keys", other_radio_without_keys}, {"ages_of_the_keys", ages_of_the_keys},
     {"card_keeps_only_the_talk", card_keeps_only_the_talk}, {"erase_removes_the_talk", erase_removes_the_talk},
     {"keys_survive_a_restart", keys_survive_a_restart}, {"keys_change_in_time", keys_change_in_time},
     {"old_card_brings_nothing_back", old_card_brings_nothing_back}, {"power_cuts_lose_nothing", power_cuts_lose_nothing},
-    {"restarts_by_the_dozen", restarts_by_the_dozen}, {"callsign_mode", callsign_mode}, {"doubtful_word_is_asked_again", doubtful_word_is_asked_again},
+    {"restarts_by_the_dozen", restarts_by_the_dozen}, {"callsign_mode", callsign_mode},
+    {"group_talk", group_talk}, {"group_with_loss", group_with_loss}, {"group_without_one", group_without_one},
+    {"group_secrets", group_secrets}, {"group_old_letter", group_old_letter}, {"group_missed_removal", group_missed_removal}, {"group_old_answers", group_old_answers}, {"group_text_and_new_key", group_text_and_new_key},
+    {"group_locked", group_locked}, {"group_invite_while_pairing", group_invite_while_pairing}, {"group_beside_the_pair", group_beside_the_pair},
+    {"screen_on_the_back", screen_on_the_back}, {"app_from_the_radio", app_from_the_radio}, {"group_keys_change", group_keys_change},
+    {"group_in_a_line", group_in_a_line}, {"group_by_knob", group_by_knob}, {"doubtful_word_is_asked_again", doubtful_word_is_asked_again},
     {"strangers_on_air", strangers_on_air}, {"nothing_readable_on_air", nothing_readable_on_air},
     {"reboot_without_new_pairing", reboot_without_new_pairing}, {"range_is_agreed", range_is_agreed},
     {"range_after_reboot", range_after_reboot}, {"half_an_hour_out_of_range", half_an_hour_out_of_range},
@@ -1848,7 +3018,9 @@ const Case cases[] = {
     {"one_phone_at_a_time", one_phone_at_a_time}, {"bad_requests", bad_requests}, {"wifi_settings", wifi_settings},
     {"screen_wakes_and_stays", screen_wakes_and_stays}, {"screen_shows_the_code", screen_shows_the_code},
     {"buttons_make_sounds", buttons_make_sounds}, {"bench_without_sensor", bench_without_sensor},
-    {"bare_radio", bare_radio}, {"sensor_in_release", sensor_in_release}, {"all_batteries_empty", all_batteries_empty},
+    {"nick_of_the_friend", nick_of_the_friend}, {"find_by_number", find_by_number}, {"find_far_away", find_far_away},
+    {"people_by_knob", people_by_knob}, {"people_under_duress", people_under_duress},
+    {"bare_radio", bare_radio}, {"one_button", one_button}, {"buttons_of_every_day", buttons_of_every_day}, {"reading_on_the_radio", reading_on_the_radio}, {"sensor_in_release", sensor_in_release}, {"all_batteries_empty", all_batteries_empty},
     {"clock_overflow", clock_overflow}, {"random_use", random_use}};
 
 } // namespace

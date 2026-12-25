@@ -9,6 +9,8 @@ import 'package:cyber_link_app/core/backend/node_transport.dart';
 import 'package:cyber_link_app/core/backend/radio_backend.dart';
 import 'package:cyber_link_app/core/location.dart';
 import 'package:cyber_link_app/core/storage/app_settings.dart';
+import 'package:cyber_link_app/features/chats/presentation/favorites_screen.dart';
+import 'package:cyber_link_app/features/chats/presentation/widgets/message_bubble.dart';
 import 'package:cyber_link_app/shared/models/message.dart';
 import 'package:cyber_link_app/shared/models/trust.dart';
 import 'package:flutter/material.dart';
@@ -329,7 +331,7 @@ void main() {
       expect(calls.map((c) => c.method), [
         'permission',
         'start',
-        'message',
+        'sos',
         'message',
       ]);
       expect(calls.every((c) => c.arguments == null), isTrue);
@@ -420,7 +422,7 @@ void main() {
       final search = tester.widget<IconButton>(
         find
             .ancestor(
-              of: find.byTooltip('Ещё не слышали'),
+              of: find.byTooltip('Поиск'),
               matching: find.byType(IconButton),
             )
             .first,
@@ -434,7 +436,7 @@ void main() {
       final largeSearch = tester.widget<IconButton>(
         find
             .ancestor(
-              of: find.byTooltip('Ещё не слышали'),
+              of: find.byTooltip('Поиск'),
               matching: find.byType(IconButton),
             )
             .first,
@@ -450,7 +452,7 @@ void main() {
             .widget<IconButton>(
               find
                   .ancestor(
-                    of: find.byTooltip('Ещё не слышали'),
+                    of: find.byTooltip('Поиск'),
                     matching: find.byType(IconButton),
                   )
                   .first,
@@ -670,6 +672,8 @@ void main() {
     await _unlock(tester);
     await tester.tap(find.byTooltip('Собеседник и ключ'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Изменить имя'), 150);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Изменить имя'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Аня');
@@ -738,10 +742,16 @@ void main() {
       expect(find.text('Новые ключи каждые 7 дней'), findsOneWidget);
       expect(
         find.text(
-          'Ключи хранятся на карте памяти рации в зашифрованном виде. '
-          'Без карты рации берут новые ключи при каждом включении.',
+          'Ключи и переписка хранятся в рации в зашифрованном виде, '
+          'в том числе без карты памяти.',
         ),
         findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Без карты рации берут новые ключи при каждом включении',
+        ),
+        findsNothing,
       );
       expect(find.textContaining('Возраст ключей'), findsNothing);
 
@@ -898,6 +908,706 @@ void main() {
       );
     },
   );
+
+  testWidgets('radio chat keeps its theme across polls and shows + button', (
+    tester,
+  ) async {
+    final controller = _controller();
+    await _openApp(tester, controller);
+    await _unlock(tester);
+    await tester.tap(find.text('Собеседник'));
+    await tester.pumpAndSettle();
+
+    final theme = tester.widget<MaterialApp>(find.byType(MaterialApp)).theme;
+    await _polls(tester, 2);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).theme,
+      same(theme),
+    );
+
+    final attach = find.byTooltip('Координаты и полевые инструменты');
+    expect(
+      find.descendant(of: attach, matching: find.byIcon(Icons.add)),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'appearance exposes radio palettes, B&W accents, AMOLED and expressive wallpapers',
+    (tester) async {
+      final controller = _controller();
+      await _openApp(tester, controller);
+      await _unlock(tester);
+      await tester.tap(find.text('Настройки').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Оформление'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Сириус Циан'), findsOneWidget);
+      expect(find.text('Material Violet'), findsOneWidget);
+      expect(find.text('Полевой лес'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Ночной ПНВ'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Ночной ПНВ'), findsOneWidget);
+      expect(find.text('Янтарь SOS'), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.text('Чёрный и белый'),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Чёрный и белый'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Изумрудный'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Изумрудный'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Фон чата'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Фон чата'));
+      await tester.pumpAndSettle();
+      final expressive = find.text('Радиосвязь');
+      await tester.scrollUntilVisible(
+        expressive,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(expressive);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Выбрать фотографию'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Выбрать фотографию'), findsOneWidget);
+      await _polls(tester, 1);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Применить'));
+      await tester.pumpAndSettle();
+      expect(controller.settings.defaultWallpaper.id, 'expressive-radio');
+    },
+  );
+
+  testWidgets('MessageBubble renders partial group delivery status', (
+    tester,
+  ) async {
+    final msg = ChatMessage(
+      id: 'g1',
+      wire: 'Проверка',
+      text: 'Проверка',
+      createdAt: DateTime(2026, 12, 24, 1, 0),
+      status: MessageStatus.partial,
+      incoming: false,
+      group: true,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MessageBubble(message: msg)),
+      ),
+    );
+    expect(find.text('Дошло не всем'), findsOneWidget);
+  });
+
+  testWidgets(
+    '320px width at 200% font scale renders main screens without overflow',
+    (tester) async {
+      final controller = _controller();
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      await tester.pumpWidget(StealthMeshApp(controller: controller));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await _unlock(tester);
+      expect(tester.takeException(), isNull);
+
+      for (final tab in ['Сеть', 'Рация', 'Настройки', 'Чаты']) {
+        await tester.tap(find.text(tab).last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'tab $tab');
+      }
+
+      _transport.receive('Проверка масштаба');
+      await _polls(tester, 1);
+      controller.toggleStar(controller.radio.messages.single);
+      await tester.pumpAndSettle();
+
+      final nav = Navigator.of(tester.element(find.byType(NavigationBar)));
+      for (final route in [
+        '/conversation',
+        '/favorites',
+        '/contacts',
+        '/ownProfile',
+        '/editOwnProfile',
+        '/appearance',
+        '/typography',
+        '/wallpaper',
+      ]) {
+        nav.pushNamed(route);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'route $route');
+        if (route == '/conversation') {
+          await tester.tap(find.byTooltip('Поиск в переписке'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'conversation search');
+          await tester.tap(find.byTooltip('Закрыть поиск'));
+          await tester.pumpAndSettle();
+        }
+        if (route == '/ownProfile') {
+          await tester.tap(find.text('Настроить аватар'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'avatar sheet');
+          Navigator.of(tester.element(find.text('Сохранить аватар'))).pop();
+          await tester.pumpAndSettle();
+        }
+        nav.pop();
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets(
+    'RadioStatusBar shows real state and нет данных without fake values',
+    (tester) async {
+      final demoController = _controller();
+      await _openApp(tester, demoController);
+      await _unlock(tester);
+
+      expect(find.textContaining('Демо-режим'), findsOneWidget);
+      expect(find.byTooltip('Сигнал SOS'), findsOneWidget);
+      expect(find.text('Рация 82%'), findsOneWidget);
+      expect(find.text('Канал защищён'), findsOneWidget);
+      expect(find.text('Wi-Fi'), findsOneWidget);
+
+      await tester.tap(find.text('Рация 82%'));
+      await tester.pumpAndSettle();
+      expect(find.text('Состояние связи'), findsOneWidget);
+      expect(find.text('Демо-радио'), findsOneWidget);
+      expect(find.text('нет данных'), findsOneWidget); // RSSI absent in demo
+      Navigator.of(tester.element(find.text('Состояние связи'))).pop();
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'RadioStatusBar shows нет данных when battery and pairing are absent',
+    (tester) async {
+      final transport = _TestRadioTransport();
+      transport.state
+        ..['e2ee'] = false
+        ..['pod'] = '';
+      final bareController = AppController(radio: RadioBackend(transport));
+      addTearDown(bareController.dispose);
+      await _openApp(tester, bareController);
+      await _unlock(tester);
+      expect(find.text('Заряд: нет данных'), findsOneWidget);
+      expect(find.text('Без сопряжения'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'in-chat search with day picker, session-only favorites, and peer last contact',
+    (tester) async {
+      final controller = _controller();
+      await _openApp(tester, controller);
+      await _unlock(tester);
+
+      await tester.tap(find.byTooltip('Собеседник и ключ'));
+      await tester.pumpAndSettle();
+      expect(find.text('Последняя связь: Ещё не слышали'), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      _transport.receive('Первое альфа');
+      _transport.receive('Второе бета');
+      await _polls(tester, 1);
+
+      await tester.tap(find.byTooltip('Собеседник и ключ'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Последняя связь: На связи · '),
+        findsOneWidget,
+      );
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Собеседник'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('На связи · '), findsOneWidget);
+
+      await tester.longPress(find.text('Первое альфа'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('В избранное'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('В избранном')), findsOneWidget);
+      // Message texts and starred IDs are never written to persisted settings.
+      final persisted = jsonEncode(controller.settings.toJson());
+      expect(persisted.contains('Первое альфа'), isFalse);
+      expect(persisted.contains('m0'), isFalse);
+
+      await tester.tap(find.byTooltip('Поиск в переписке'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'бета');
+      await tester.pumpAndSettle();
+      expect(find.text('Второе бета'), findsOneWidget);
+      expect(find.text('Первое альфа'), findsNothing);
+
+      await tester.tap(find.byTooltip('Выбрать дату'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ОК'));
+      await tester.pumpAndSettle();
+      expect(find.byType(InputChip), findsOneWidget);
+      expect(find.text('Второе бета'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Закрыть поиск'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Меню беседы'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Избранное'));
+      await tester.pumpAndSettle();
+      expect(find.text(FavoritesScreen.sessionNote), findsOneWidget);
+      expect(find.textContaining('Первое альфа'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'lock, radio lock, logout and key zeroize wipe search, found results, favorites and last contact time',
+    (tester) async {
+      final controller = _controller();
+      await _openApp(tester, controller);
+      await _unlock(tester);
+
+      // 1. App lock (radio.lock) from open in-chat search.
+      _transport.receive('Секретный ориентир север');
+      await _polls(tester, 1);
+      await tester.tap(find.text('Собеседник'));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Секретный ориентир север'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('В избранное'));
+      await tester.pumpAndSettle();
+      expect(controller.starredMessages, hasLength(1));
+      expect(controller.peerLastHeardAt, isNotNull);
+
+      await tester.tap(find.byTooltip('Поиск в переписке'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'ориентир');
+      await tester.pumpAndSettle();
+      expect(find.text('Секретный ориентир север'), findsOneWidget);
+
+      controller.radio.lock();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(controller.starredMessages, isEmpty);
+      expect(controller.peerLastHeardAt, isNull);
+      expect(controller.peerLastContactLabel, 'нет данных');
+      expect(find.text('ориентир', skipOffstage: false), findsNothing);
+      expect(
+        find.text('Секретный ориентир север', skipOffstage: false),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('На связи ·', skipOffstage: false),
+        findsNothing,
+      );
+
+      // Re-unlock: favorites survive local app lock; search query stays cleared.
+      await _unlock(tester);
+      expect(controller.starredMessages, hasLength(1));
+      expect(find.text('Избранное (1)'), findsOneWidget);
+
+      // 2. Logout (radio.logout) from open global search on ChatListScreen.
+      _transport.receive('Глобальный секрет юг');
+      await _polls(tester, 1);
+      controller.toggleStar(controller.radio.messages.last);
+      await tester.pump();
+      expect(controller.starredMessages, hasLength(2));
+      expect(controller.peerLastHeardAt, isNotNull);
+
+      await tester.tap(find.byTooltip('Поиск'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Глобальный');
+      await tester.pumpAndSettle();
+      expect(find.text('Глобальный секрет юг'), findsOneWidget);
+
+      controller.radio.logout();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(controller.starredMessages, isEmpty);
+      expect(controller.peerLastHeardAt, isNull);
+      expect(controller.peerLastContactLabel, 'нет данных');
+      expect(find.text('Глобальный', skipOffstage: false), findsNothing);
+      expect(
+        find.text('Глобальный секрет юг', skipOffstage: false),
+        findsNothing,
+      );
+
+      // 3. Radio lock (radio.lockRadio) wipes transient state too.
+      await _unlock(tester);
+      _transport.receive('Перед блокировкой рации');
+      await _polls(tester, 1);
+      controller.toggleStar(controller.radio.messages.last);
+      await tester.tap(find.text('Собеседник'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Поиск в переписке'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'блокировкой');
+      await tester.pumpAndSettle();
+
+      await controller.radio.lockRadio();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(controller.starredMessages, isEmpty);
+      expect(controller.peerLastHeardAt, isNull);
+      expect(controller.peerLastContactLabel, 'нет данных');
+      expect(find.text('блокировкой', skipOffstage: false), findsNothing);
+      expect(
+        find.text('Перед блокировкой рации', skipOffstage: false),
+        findsNothing,
+      );
+
+      // 4. Key erasure (radio.zeroize) wipes transient state and radio keys.
+      await _unlock(tester);
+      _transport.receive('Перед стиранием ключей');
+      await _polls(tester, 1);
+      controller.toggleStar(controller.radio.messages.last);
+      await tester.tap(find.text('Собеседник'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Поиск в переписке'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'стиранием');
+      await tester.pumpAndSettle();
+      expect(controller.starredMessages, hasLength(1));
+      expect(controller.peerLastHeardAt, isNotNull);
+
+      await controller.radio.zeroize();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(controller.starredMessages, isEmpty);
+      expect(controller.peerLastHeardAt, isNull);
+      expect(controller.peerLastContactLabel, 'нет данных');
+      expect(find.text('стиранием', skipOffstage: false), findsNothing);
+      expect(
+        find.text('Перед стиранием ключей', skipOffstage: false),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'NetworkScreen shows failed, unknown and partial messages and retries them',
+    (tester) async {
+      final transport = _TestRadioTransport();
+      transport.state['group'] = {
+        'name': 'Поход',
+        'me': 0,
+        'members': [
+          {'i': 0, 'n': 'Лев'},
+          {'i': 1, 'n': 'Аня'},
+          {'i': 2, 'n': 'Борис'},
+        ],
+      };
+      transport.state['msgs'] = [
+        {'id': 1, 'st': 'unknown', 'old': true, 'text': 'Пропал свет'},
+        {
+          'id': 2,
+          'st': 'tx_part',
+          'g': true,
+          'got': 1,
+          'of': 2,
+          'text': 'В группу не всем',
+        },
+        {'id': 3, 'st': 'tx_fail', 'text': 'Не ушло'},
+      ];
+      final controller = AppController(radio: RadioBackend(transport));
+      addTearDown(controller.dispose);
+      await _openApp(tester, controller);
+      await _unlock(tester);
+
+      await tester.tap(find.text('Сеть').last);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Не ушло'), 100);
+      expect(find.text('Очередь (3)'), findsOneWidget);
+      expect(find.text('Пропал свет'), findsOneWidget);
+      expect(find.text('В группу не всем'), findsOneWidget);
+      expect(find.text('Не ушло'), findsOneWidget);
+      expect(find.byTooltip('Повторить отправку'), findsNWidgets(3));
+
+      await tester.tap(find.byTooltip('Повторить отправку').at(1));
+      await tester.pumpAndSettle();
+      expect(transport.sendPosts.single, {
+        'msg': 'В группу не всем',
+        'group': '1',
+      });
+    },
+  );
+
+  testWidgets(
+    'nodeId 0 message shows radio number 0, first snapshot has no time, and date search explains untimed messages',
+    (tester) async {
+      final transport = _TestRadioTransport();
+      transport.state['msgs'] = [
+        {'id': 0, 'st': 'rx', 'text': 'Старое с нулевым номером'},
+      ];
+      final controller = AppController(radio: RadioBackend(transport));
+      addTearDown(controller.dispose);
+      await _openApp(tester, controller);
+      await _unlock(tester);
+
+      // Global search date picker shows note about untimed messages.
+      await tester.tap(find.byTooltip('Поиск'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Выбрать дату'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ОК'));
+      await tester.pumpAndSettle();
+      expect(find.text('Сообщения без времени не попадают'), findsOneWidget);
+      expect(find.text('Старое с нулевым номером'), findsNothing);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Собеседник'));
+      await tester.pumpAndSettle();
+      expect(find.text('раньше'), findsOneWidget);
+
+      await tester.longPress(find.text('Старое с нулевым номером'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('номер в рации 0'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Копировать'))).pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Поиск в переписке'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Выбрать дату'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ОК'));
+      await tester.pumpAndSettle();
+      expect(find.text('Сообщения без времени не попадают'), findsOneWidget);
+      expect(find.text('Старое с нулевым номером'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Medevac and CheckIn dialogs validate UTF-8 byte length before closing and keep input',
+    (tester) async {
+      final controller = _controller();
+      await _openApp(tester, controller);
+      await _unlock(tester);
+      await tester.tap(find.text('Собеседник'));
+      await tester.pumpAndSettle();
+
+      // Medevac: Russian + emojis within maxLength exceed 160 bytes -> disabled, stays open.
+      await tester.tap(find.byTooltip('Координаты и полевые инструменты'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Медкарта'));
+      await tester.pumpAndSettle();
+      final medFields = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(medFields.at(0), 'Перелом ноги 🚑🩸🦴🆘🏥🤕💔🩹');
+      await tester.enterText(
+        medFields.at(1),
+        'Нужна эвакуация срочно к реке у моста ⛺🔥🌲🌧️❄️🧭📍🚁',
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Слишком длинно'), findsOneWidget);
+      final medSend = find.widgetWithText(FilledButton, 'Отправить');
+      expect(tester.widget<FilledButton>(medSend).onPressed, isNull);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      // Shorten note -> input preserved, send enables and succeeds.
+      await tester.enterText(medFields.at(1), 'У моста');
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(medSend).onPressed, isNotNull);
+      await tester.tap(medSend);
+      await tester.pumpAndSettle();
+      expect(
+        controller.radio.messages.any((m) => m.wire.startsWith('@MED')),
+        isTrue,
+      );
+
+      // CheckIn: 48 emojis fit maxLength but exceed 160 bytes -> disabled, stays open.
+      await tester.tap(find.byTooltip('Координаты и полевые инструменты'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Отметка о состоянии'));
+      await tester.pumpAndSettle();
+      final chkField = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(chkField, '🚑' * 48);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Слишком длинно'), findsOneWidget);
+      final chkSend = find.widgetWithText(FilledButton, 'Отправить');
+      expect(tester.widget<FilledButton>(chkSend).onPressed, isNull);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.enterText(chkField, 'На базе');
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(chkSend).onPressed, isNotNull);
+      await tester.tap(chkSend);
+      await tester.pumpAndSettle();
+      expect(
+        controller.radio.messages.any((m) => m.wire.startsWith('@CHK')),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'pairing screen warns when already paired and prompts for new peer name after verifying a different key',
+    (tester) async {
+      final controller = _controller();
+      await _openApp(tester, controller);
+      await _unlock(tester);
+      await controller.updateSettings(
+        controller.settings.copyWith(
+          peerName: 'Иван',
+          verifiedKey: () => '1111-2222-3333-4444',
+        ),
+      );
+      _transport.peerKey = '1111-2222-3333-4444';
+      await _polls(tester, 1);
+
+      await tester.tap(find.text('Рация').last);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Повторить сопряжение'), 150);
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Повторить сопряжение')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Повторить сопряжение'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Личный чат перейдёт к новой рации. Чтобы писать прежней, '
+          'сопрягитесь с ней снова. В группе остаются все.',
+        ),
+        findsOneWidget,
+      );
+
+      // Pair with a new radio key -> peerName resets and rename dialog opens:
+      // older firmware tells no nick.
+      _transport.nick = null;
+      _transport.peerKey = 'aaaa-bbbb-cccc-dddd';
+      await tester.tap(find.text('Рации рядом: по Wi-Fi 2,4 ГГц'));
+      await tester.pump();
+      await _polls(tester, 2);
+      await tester.tap(find.text('Коды совпадают'));
+      await tester.pump();
+      await _polls(tester, 2);
+      await tester.pumpAndSettle();
+
+      expect(controller.settings.peerName, 'Собеседник');
+      expect(find.text('Имя нового собеседника'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Ольга');
+      await tester.tap(find.text('Сохранить'));
+      await tester.pumpAndSettle();
+      expect(controller.settings.peerName, 'Ольга');
+    },
+  );
+
+  testWidgets(
+    'NetworkScreen shows resume link button only when armed, paired and last personal failed, and shows searching while resuming',
+    (tester) async {
+      final transport = _TestRadioTransport();
+      final controller = AppController(radio: RadioBackend(transport));
+      addTearDown(controller.dispose);
+      await _openApp(tester, controller);
+      await _unlock(tester);
+
+      await tester.tap(find.text('Сеть').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Восстановить связь'), findsNothing);
+
+      // Last personal message failed -> button appears.
+      transport.state['msgs'] = [
+        {'id': 1, 'st': 'tx_fail', 'text': 'Не дошло'},
+      ];
+      await _polls(tester, 1);
+      await tester.pumpAndSettle();
+      expect(find.text('Восстановить связь'), findsOneWidget);
+
+      // Tapping sends POST /api/pair mode=resume and switches to searching when resuming=true.
+      await tester.tap(find.text('Восстановить связь'));
+      await tester.pump();
+      await tester.pump();
+      expect(transport.pairPosts.single, {'mode': 'resume'});
+      expect(find.text('Идёт поиск второй рации…'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'DeviceScreen Wi-Fi settings dialog warns about reconnect, validates fields, and posts /api/wifi',
+    (tester) async {
+      final transport = _TestRadioTransport();
+      transport.state['ssid'] = 'CL433-A1B2';
+      transport.state['wifi_idle'] = 15;
+      final controller = AppController(radio: RadioBackend(transport));
+      addTearDown(controller.dispose);
+      await _openApp(tester, controller);
+      await _unlock(tester);
+
+      await tester.tap(find.text('Рация').last);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Wi-Fi рации'), 150);
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Wi-Fi рации')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('CL433-A1B2 · выкл. через 15 мин'), findsOneWidget);
+      await tester.tap(find.text('Wi-Fi рации'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('телефон придётся подключить заново'),
+        findsOneWidget,
+      );
+      final fields = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      final save = find.widgetWithText(FilledButton, 'Сохранить');
+      // Short password (1..11 chars) disables save.
+      await tester.enterText(fields.at(1), 'short');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+
+      // Empty password means keep current; idle 0 means never turn off.
+      await tester.enterText(fields.at(0), 'Mesh_Base');
+      await tester.enterText(fields.at(1), '');
+      await tester.enterText(fields.at(2), '0');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      expect(transport.wifiPosts.single, {
+        'ssid': 'Mesh_Base',
+        'pass': '',
+        'idle': '0',
+      });
+      expect(find.text('Mesh_Base · не выключать'), findsOneWidget);
+    },
+  );
 }
 
 class _TestRadioTransport implements NodeTransport {
@@ -918,6 +1628,9 @@ class _TestRadioTransport implements NodeTransport {
     'msgs': <Object?>[],
   };
   final List<Map<String, String>> radioPosts = <Map<String, String>>[];
+  final List<Map<String, String>> sendPosts = <Map<String, String>>[];
+  final List<Map<String, String>> pairPosts = <Map<String, String>>[];
+  final List<Map<String, String>> wifiPosts = <Map<String, String>>[];
   int radioCode = 200;
   String radioBody = 'OK';
 
@@ -933,6 +1646,21 @@ class _TestRadioTransport implements NodeTransport {
         state['key_days'] = int.parse(fields['key_days']!);
       }
       return (code: radioCode, body: radioBody);
+    }
+    if (path == '/api/send') {
+      sendPosts.add(Map<String, String>.of(fields));
+      return (code: 202, body: 'Передано');
+    }
+    if (path == '/api/pair') {
+      pairPosts.add(Map<String, String>.of(fields));
+      if (fields['mode'] == 'resume') state['resuming'] = true;
+      return (code: 200, body: 'Восстанавливаю связь');
+    }
+    if (path == '/api/wifi') {
+      wifiPosts.add(Map<String, String>.of(fields));
+      state['ssid'] = fields['ssid'];
+      state['wifi_idle'] = int.parse(fields['idle']!);
+      return (code: 200, body: 'Сохранено');
     }
     return (code: 200, body: 'OK');
   }

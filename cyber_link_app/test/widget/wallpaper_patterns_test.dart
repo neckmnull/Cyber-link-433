@@ -8,13 +8,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   const cases = [
-    ('dots', 0xFFE8DCF6, Offset(12, 12)),
-    ('geometry', 0xFFDCEEFF, Offset(16, 10)),
-    ('waves', 0xFFFFE7D2, Offset(28, 14)),
+    ('expressive-radio', [0xFFCEE0D9, 0xFF779D90]),
+    ('expressive-stars', [0xFFDED4EB, 0xFF9C87B7]),
+    ('expressive-hike', [0xFF253743, 0xFF607D8F]),
   ];
 
-  for (final (pattern, background, sample) in cases) {
-    testWidgets('$pattern is visible on the wallpaper thumbnail', (
+  for (final (preset, colors) in cases) {
+    testWidgets('$preset icons are visible on the wallpaper thumbnail', (
       tester,
     ) async {
       final key = GlobalKey();
@@ -28,10 +28,9 @@ void main() {
                 height: 80,
                 child: WallpaperBackground(
                   wallpaper: ChatWallpaper(
-                    id: pattern,
-                    kind: WallpaperKind.pattern,
-                    colors: [background],
-                    pattern: pattern,
+                    id: preset,
+                    kind: WallpaperKind.expressive,
+                    colors: colors,
                   ),
                   child: const SizedBox.shrink(),
                 ),
@@ -52,12 +51,15 @@ void main() {
         }
       });
       expect(pixels, isNotNull);
-      final offset = (sample.dy.toInt() * 112 + sample.dx.toInt()) * 4;
-      final contrast = [
-        for (var channel = 0; channel < 3; channel++)
-          (pixels!.getUint8(channel) - pixels.getUint8(offset + channel)).abs(),
-      ].reduce((a, b) => a + b);
-      expect(contrast, greaterThan(60));
+      var maxDiff = 0;
+      for (var i = 0; i < 112 * 80 * 4; i += 4) {
+        final diff =
+            (pixels!.getUint8(0) - pixels.getUint8(i)).abs() +
+            (pixels.getUint8(1) - pixels.getUint8(i + 1)).abs() +
+            (pixels.getUint8(2) - pixels.getUint8(i + 2)).abs();
+        if (diff > maxDiff) maxDiff = diff;
+      }
+      expect(maxDiff, greaterThan(45));
     });
   }
 }

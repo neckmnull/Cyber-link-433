@@ -2,10 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../app/state/app_controller.dart';
-import '../../../app/theme/app_theme.dart';
 import '../../../core/storage/app_settings.dart';
-import '../../../shared/widgets/wallpaper_background.dart';
 import '../../../shared/widgets/ui_components.dart';
+import '../../../shared/widgets/wallpaper_background.dart';
 
 class WallpaperScreenArgs {
   const WallpaperScreenArgs({this.conversationId});
@@ -22,35 +21,59 @@ class _WallpaperOption {
 const _solidOptions = <_WallpaperOption>[
   _WallpaperOption('Без фона', ChatWallpaper.defaultWallpaper()),
   _WallpaperOption(
+    'Лаванда',
+    ChatWallpaper(
+      id: 'solid-lavender',
+      kind: WallpaperKind.solid,
+      colors: [0xFFD9CCE8],
+    ),
+  ),
+  _WallpaperOption(
     'Серо-голубой',
     ChatWallpaper(
       id: 'solid-blue',
       kind: WallpaperKind.solid,
-      colors: [0xFFD3DCE5],
+      colors: [0xFFB9D2E0],
     ),
   ),
   _WallpaperOption(
-    'Песочный',
+    'Кремовый',
     ChatWallpaper(
       id: 'solid-cream',
       kind: WallpaperKind.solid,
-      colors: [0xFFE3DDCF],
+      colors: [0xFFEADBC1],
     ),
   ),
   _WallpaperOption(
-    'Оливковый',
+    'Розовый',
+    ChatWallpaper(
+      id: 'solid-pink',
+      kind: WallpaperKind.solid,
+      colors: [0xFFE6C5CE],
+    ),
+  ),
+  _WallpaperOption(
+    'Мята',
     ChatWallpaper(
       id: 'solid-mint',
       kind: WallpaperKind.solid,
-      colors: [0xFFD0D6C6],
+      colors: [0xFFBBD9CB],
     ),
   ),
   _WallpaperOption(
-    'Тёмно-синий',
+    'Тёмный фиолет',
+    ChatWallpaper(
+      id: 'solid-violet',
+      kind: WallpaperKind.solid,
+      colors: [0xFF453452],
+    ),
+  ),
+  _WallpaperOption(
+    'Ночной синий',
     ChatWallpaper(
       id: 'solid-navy',
       kind: WallpaperKind.solid,
-      colors: [0xFF18283F],
+      colors: [0xFF203248],
     ),
   ),
   _WallpaperOption(
@@ -58,37 +81,85 @@ const _solidOptions = <_WallpaperOption>[
     ChatWallpaper(
       id: 'solid-charcoal',
       kind: WallpaperKind.solid,
-      colors: [0xFF282A30],
+      colors: [0xFF303236],
     ),
   ),
 ];
 
-const _patternOptions = <_WallpaperOption>[
+const _gradientOptions = <_WallpaperOption>[
   _WallpaperOption(
-    'Точки',
+    'Лавандовый закат',
     ChatWallpaper(
-      id: 'pattern-dots',
-      kind: WallpaperKind.pattern,
-      colors: [0xFFD3DCE5],
-      pattern: 'dots',
+      id: 'gradient-lavender',
+      kind: WallpaperKind.gradient,
+      colors: [0xFFBCACD8, 0xFFE4BFCF],
     ),
   ),
   _WallpaperOption(
-    'Сетка',
+    'Морской бриз',
     ChatWallpaper(
-      id: 'pattern-geometry',
-      kind: WallpaperKind.pattern,
-      colors: [0xFFE3DDCF],
-      pattern: 'geometry',
+      id: 'gradient-blue',
+      kind: WallpaperKind.gradient,
+      colors: [0xFF8DAFCB, 0xFFB2A5D2],
     ),
   ),
   _WallpaperOption(
-    'Волны',
+    'Персик',
     ChatWallpaper(
-      id: 'pattern-waves',
-      kind: WallpaperKind.pattern,
-      colors: [0xFFD0D6C6],
-      pattern: 'waves',
+      id: 'gradient-peach',
+      kind: WallpaperKind.gradient,
+      colors: [0xFFECC7A0, 0xFFD68F85],
+    ),
+  ),
+  _WallpaperOption(
+    'Лесная дымка',
+    ChatWallpaper(
+      id: 'gradient-mint',
+      kind: WallpaperKind.gradient,
+      colors: [0xFFABD5C2, 0xFF6CA7A5],
+    ),
+  ),
+  _WallpaperOption(
+    'Сумерки',
+    ChatWallpaper(
+      id: 'gradient-night',
+      kind: WallpaperKind.gradient,
+      colors: [0xFF403056, 0xFF171C2C],
+    ),
+  ),
+  _WallpaperOption(
+    'Тёплый закат',
+    ChatWallpaper(
+      id: 'gradient-sunset',
+      kind: WallpaperKind.gradient,
+      colors: [0xFFD79D72, 0xFFA35479],
+    ),
+  ),
+];
+
+const _expressiveOptions = <_WallpaperOption>[
+  _WallpaperOption(
+    'Радиосвязь',
+    ChatWallpaper(
+      id: 'expressive-radio',
+      kind: WallpaperKind.expressive,
+      colors: [0xFFCEE0D9, 0xFF779D90],
+    ),
+  ),
+  _WallpaperOption(
+    'Созвездие',
+    ChatWallpaper(
+      id: 'expressive-stars',
+      kind: WallpaperKind.expressive,
+      colors: [0xFFDED4EB, 0xFF9C87B7],
+    ),
+  ),
+  _WallpaperOption(
+    'Экспедиция',
+    ChatWallpaper(
+      id: 'expressive-hike',
+      kind: WallpaperKind.expressive,
+      colors: [0xFF253743, 0xFF607D8F],
     ),
   ),
 ];
@@ -104,12 +175,16 @@ class WallpaperScreen extends StatefulWidget {
 
 class _WallpaperScreenState extends State<WallpaperScreen> {
   late ChatWallpaper _draft;
+  bool _initialized = false;
+  bool _saving = false;
   bool _savingPhoto = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_initialized) return;
     final settings = AppControllerScope.of(context).settings;
+    _initialized = true;
     _draft = settings.wallpaperFor(widget.conversationId ?? '');
   }
 
@@ -144,35 +219,46 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
 
   Future<void> _apply() async {
     final controller = AppControllerScope.of(context);
-    if (widget.conversationId == null) {
-      await controller.setDefaultWallpaper(_draft);
-    } else {
-      await controller.setConversationWallpaper(widget.conversationId!, _draft);
-    }
+    final id = widget.conversationId;
+    setState(() => _saving = true);
+    final saved = id == null
+        ? await controller.setDefaultWallpaper(_draft)
+        : await controller.setConversationWallpaper(id, _draft);
     if (!mounted) return;
+    setState(() => _saving = false);
+    if (!saved) {
+      showAppSnackBar(context, 'Не удалось сохранить фон.');
+      return;
+    }
     showAppSnackBar(context, 'Фон чата изменён.');
     Navigator.of(context).pop();
   }
 
   Future<void> _reset() async {
     final controller = AppControllerScope.of(context);
-    if (widget.conversationId == null) {
-      const wallpaper = ChatWallpaper.defaultWallpaper();
-      setState(() => _draft = wallpaper);
-      await controller.setDefaultWallpaper(wallpaper);
-      if (mounted) showAppSnackBar(context, 'Фон по умолчанию восстановлен.');
-    } else {
-      await controller.resetConversationWallpaper(widget.conversationId!);
-      if (!mounted) return;
-      setState(() => _draft = controller.settings.defaultWallpaper);
-      showAppSnackBar(context, 'Для чата восстановлен общий фон.');
-    }
+    final id = widget.conversationId;
+    setState(() => _saving = true);
+    final saved = id == null
+        ? await controller.setDefaultWallpaper(
+            const ChatWallpaper.defaultWallpaper(),
+          )
+        : await controller.resetConversationWallpaper(id);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (saved) _draft = controller.settings.wallpaperFor(id ?? '');
+    });
+    showAppSnackBar(
+      context,
+      saved ? 'Фон по умолчанию восстановлен.' : 'Не удалось сбросить фон.',
+    );
   }
 
   Widget _optionGrid(List<_WallpaperOption> options) {
     final colors = Theme.of(context).colorScheme;
+    final busy = _saving || _savingPhoto;
     return SizedBox(
-      height: 118,
+      height: 122,
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         scrollDirection: Axis.horizontal,
@@ -182,15 +268,19 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
           final option = options[index];
           final selected = _draft.id == option.wallpaper.id;
           return SizedBox(
-            width: 112,
+            width: 128,
             child: InkWell(
-              borderRadius: BorderRadius.circular(kCornerRadius),
-              onTap: () => setState(() => _draft = option.wallpaper),
+              borderRadius: BorderRadius.circular(18),
+              onTap: busy
+                  ? null
+                  : () => setState(() => _draft = option.wallpaper),
               child: AnimatedContainer(
-                duration: Durations.short4,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Durations.short2
+                    : Durations.short4,
                 curve: Easing.standard,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(kCornerRadius),
+                  borderRadius: BorderRadius.circular(18),
                   border: Border.all(
                     color: selected ? colors.primary : colors.outlineVariant,
                     width: selected ? 3 : 1,
@@ -204,10 +294,19 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
                         wallpaper: option.wallpaper,
                         child: Center(
                           child: selected
-                              ? Icon(
-                                  Icons.check_circle,
-                                  color: colors.primary,
-                                  size: 24,
+                              ? DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: colors.primaryContainer,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: Icon(
+                                      Icons.check_rounded,
+                                      color: colors.onPrimaryContainer,
+                                      size: 18,
+                                    ),
+                                  ),
                                 )
                               : const SizedBox.shrink(),
                         ),
@@ -241,27 +340,30 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final busy = _saving || _savingPhoto;
     final title = widget.conversationId == null ? 'Фон чатов' : 'Фон чата';
 
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: ListView(
+        padding: const EdgeInsets.only(bottom: 16),
         children: [
           const SectionHeader('Предпросмотр'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(kCornerRadius),
-              child: SizedBox(
-                height: 250,
-                child: WallpaperBackground(
-                  wallpaper: _draft,
+              borderRadius: BorderRadius.circular(22),
+              child: WallpaperBackground(
+                wallpaper: _draft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 220),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 14,
                     ),
                     child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.end,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -277,7 +379,7 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
                           alignment: Alignment.centerRight,
                           child: _previewBubble(
                             context,
-                            'Всё хорошо, спасибо! 😊',
+                            'Всё хорошо, связь чистая!',
                             incoming: false,
                           ),
                         ),
@@ -290,13 +392,15 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
           ),
           const SectionHeader('Однотонные цвета'),
           _optionGrid(_solidOptions),
-          const SectionHeader('Узоры'),
-          _optionGrid(_patternOptions),
+          const SectionHeader('Градиенты'),
+          _optionGrid(_gradientOptions),
+          const SectionHeader('Значки фона'),
+          _optionGrid(_expressiveOptions),
           const SectionHeader('Своя фотография'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: OutlinedButton.icon(
-              onPressed: _savingPhoto ? null : _pickPhoto,
+              onPressed: busy ? null : _pickPhoto,
               icon: _savingPhoto
                   ? const SizedBox.square(
                       dimension: 18,
@@ -309,7 +413,7 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Text(
               'Фотография остаётся в закрытом хранилище приложения. '
               'Для фона используется масштабирование с заполнением кадра; '
@@ -317,32 +421,43 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
               style: theme.textTheme.bodySmall,
             ),
           ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _savingPhoto ? null : _apply,
-                    icon: const Icon(Icons.check_rounded),
-                    label: const Text('Применить'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _reset,
-                    child: const Text('Сбросить'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Отмена'),
-                  ),
-                ],
+        ],
+      ),
+      bottomNavigationBar: Material(
+        color: theme.colorScheme.surface,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Divider(height: 1),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: busy ? null : _apply,
+                      icon: const Icon(Icons.check_rounded),
+                      label: const Text('Применить'),
+                    ),
+                    OutlinedButton(
+                      onPressed: busy ? null : _reset,
+                      child: const Text('Сбросить'),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => Navigator.of(context).pop(),
+                      child: const Text('Отмена'),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -361,7 +476,7 @@ class _WallpaperScreenState extends State<WallpaperScreen> {
         color: incoming
             ? colors.surfaceContainerHighest
             : colors.primaryContainer,
-        borderRadius: BorderRadius.circular(kCornerRadius),
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Text(
         text,

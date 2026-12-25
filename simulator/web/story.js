@@ -6,13 +6,19 @@ const calm = async (b, place, metres, height = 1.5, pods = 0) => {
   for (const n of [1, 2]) for (const line of ["celsius 25", "battery 3.95"]) await b.act(`${n} ${line}`);
 };
 const sent = (b, text) => b.act("1 console " + text);
-const verdict = s => /Доставлено|Не доставлено/.exec(s.radios[0].lines[2])?.[0];
+// The console of the first radio: the number of the last text that went on air, and whether the other radio has confirmed it.
+const last = b => /.*Передано в эфир #(\d+)/s.exec(b.state.radios[0].console)?.[1];
+const hopsOf = b => +(/через (\d+)/.exec(b.state.radios[0].text)?.[1] ?? 0);
 const talk = async (b, text, seconds = 40) => {
   await b.act("1 wake"); // the screen goes dark after a minute
+  const before = last(b);
   await sent(b, text);
-  await b.wait(500);
-  await b.until(s => verdict(s), seconds);
-  return verdict(b.state) === "Доставлено";
+  if (!await b.until(() => last(b) !== before, 5)) return false;
+  const verdict = () => new RegExp(`\\(#${last(b)} (NOT )?delivered`).exec(b.state.radios[0].console);
+  await b.until(verdict, seconds);
+  const said = verdict();
+  await b.wait(300); // the screen follows
+  return !!said && !said[1];
 };
 // Both radios move to SF9 by agreement, so they have to hear each other first.
 const speed = async (b, far) => {
@@ -28,6 +34,8 @@ const speed = async (b, far) => {
   await b.act("0 speed 1");
 };
 
+const code = r => /(\d{3}) (\d{3}) Коды совпали/.exec(r.text)?.slice(1).join("-"); // six digits on the screen
+
 const pods = n => n + (n % 10 === 1 && n !== 11 ? " плату" : n % 10 > 1 && n % 10 < 5 && (n < 10 || n > 20) ? " платы" : " плат");
 
 export const story = [
@@ -41,7 +49,7 @@ export const story = [
       await b.linked(false);
       await b.act("0 exchange");
       await b.wait(500);
-      if (await b.until(s => s.radios.every(r => r.sas), 30)) b.say(`На обеих рациях код ${b.state.radios[0].sas}. Если бы кто-то встал между ними, цифры бы не совпали.`);
+      if (await b.until(s => s.radios.every(code), 30)) b.say(`На обеих рациях код ${code(b.state.radios[0])}. Если бы кто-то встал между ними, цифры бы не совпали.`);
       await b.until(s => !s.pairing, 40);
       await speed(b, false);
       await b.act("0 distance 800");
@@ -74,7 +82,7 @@ export const story = [
       await b.act("0 speed 3");
       const done = await talk(b, "Есть кто на связи?", 60);
       await b.act("0 speed 1");
-      const heard = b.state.radios[1].rows.at(-1)?.includes("Есть кто на связи?");
+      const heard = b.state.radios[1].text.includes("Есть кто на связи?");
       b.say(done ? "На этот раз прошло: за пределом дальности связь становится случайной." : heard ? "Текст дошёл, но ответы потерялись. Без ответа рация не утверждает, что сообщение принято, и пишет «Нет ответа»." : "Приёмник не разобрал ни одной попытки: чирпы тонут в шуме. На экране «Нет ответа», ложного подтверждения нет.");
     }
   },
@@ -89,7 +97,7 @@ export const story = [
       await calm(b, 2, 2000, 1.5, 1);
       await b.wait(1500);
       const done = await talk(b, "Слышите нас через лес?", 40) || await talk(b, "Повторяю: слышите нас?", 40);
-      const hops = b.state.radios[0].notes.at(-1)?.[6];
+      const hops = hopsOf(b);
       b.say(done ? hops ? `Доставлено через ${pods(hops)}. Соседи отвечают друг другу «получил», а «Доставлено» появляется только после зашифрованного подтверждения второй рации.` : "На этот раз отражения помогли, и рации услышали друг друга напрямую." : "Лес гасит сигнал и на половине пути. Рация это видит и не пишет «Доставлено».");
     }
   },
@@ -105,9 +113,76 @@ export const story = [
       await b.act("0 speed 3");
       for (let k = 1; k < 4 && !await talk(b, "Проверка цепочки " + k, 60); k++);
       await b.act("0 speed 1");
-      const done = await talk(b, "Все на месте, выходим", 60), hops = b.state.radios[0].notes.at(-1)?.[6];
+      const done = await talk(b, "Все на месте, выходим", 60), hops = hopsOf(b);
       b.say(done ? `Доставлено через ${pods(hops)}. Луч показывает настоящий путь пакета. Расстояния взяты из модели МСЭ, в поле их не измеряли.` : "Цепочка длинная, и одного потерянного пакета хватает. Рация ищет дорогу заново, повторите шаг.");
     }
+  },
+  {
+    title: "Найти рацию по номеру",
+    about: "ник, запрос и те же шесть цифр",
+    text: "У каждой рации свой номер, а ник выбирает человек. Рация 0001 с ником Lev17 ищет номер 0002. Прямой связи нет, вопрос идёт через платы посередине.",
+    async play(b) {
+      b.look("place");
+      await b.linked();
+      await speed(b, false);
+      b.shown(1);
+      await b.act("1 console /nick Lev17");
+      await b.act("2 console /nick Anya");
+      await calm(b, 1, 8000, 1.5, 3);
+      await b.wait(1500);
+      const found = r => /Anya Рация 0002 (через \d+|рядом)/.exec(r.text)?.[1];
+      for (let k = 0; k < 3 && !found(b.state.radios[0]); k++) {
+        await b.act("1 wake");
+        await b.act("1 console /find 2");
+        await b.until(s => found(s.radios[0]) || s.radios[0].text.includes("Не отвечает"), 35);
+      }
+      const way = found(b.state.radios[0]);
+      if (!way) return b.say("Рация 0002 не ответила: на этот раз вопрос или ответ потерялся по дороге. Повторите шаг.");
+      const hops = +(/\d+/.exec(way)?.[0] ?? 0);
+      b.say(`Нашлась: Anya, номер 0002, ${hops ? "через " + pods(hops) : "рядом"}. Ник и номер ещё ничего не доказывают, поэтому сначала запрос.`);
+      await b.wait(3500);
+      await b.act("1 console /find call");
+      if (!await b.until(s => s.radios[1].text.includes("хочет связаться"), 40)) return b.say("Запрос не дошёл, рация повторяет его сама. Повторите шаг.");
+      b.shown(2);
+      b.say("На второй рации появился запрос: Lev17 хочет связаться. Человек сам решает, принять его или отказать.");
+      await b.wait(4000);
+      await b.act("2 console /find accept");
+      if (!await b.until(s => s.radios.every(code), 60)) return b.say("Обмен ключами через платы занял слишком много времени. Повторите шаг.");
+      b.say(`Рации обменялись ключами, на обеих код ${code(b.state.radios[0])}. Только эти шесть цифр доказывают, что ответила нужная рация.`);
+      await b.wait(5000);
+      for (const n of [1, 2]) await b.act(n + " console /sas");
+      if (await b.until(s => !s.radios.some(code) && s.radios[0].text.startsWith("Anya") && s.radios[1].text.startsWith("Lev17"), 40)) b.say("Код подтверждён на обеих рациях, они связаны. Вверху экрана теперь ник собеседника.");
+    },
+    leave(b) { b.shown(1); return b.act("1 console /find stop"); }
+  },
+  {
+    title: "Группа",
+    about: "одно сообщение всем, до 8 раций",
+    text: "Первая рация создаёт группу «Поход» и приглашает вторую. На стенде раций две, а в группе может быть до восьми.",
+    async play(b) {
+      b.look("place");
+      await b.linked();
+      await speed(b, false);
+      await calm(b, 1, 800);
+      for (const n of [1, 2]) await b.act(n + " console /group leave"); // of an earlier run
+      await b.wait(1500);
+      await b.act("1 console /group create Поход Лев");
+      await b.act("1 console /group invite Аня");
+      if (!await b.until(s => s.radios[1].text.includes("приглашают в группу"), 60)) return b.say("Приглашение ещё в пути, рация повторяет его сама. Повторите шаг.");
+      b.shown(2);
+      b.say("Приглашение пришло зашифрованным каналом. Вторая рация спрашивает человека, вступать ли в группу.");
+      await b.wait(4000);
+      await b.act("2 console /group accept");
+      await b.wait(3000);
+      const heard = s => s.radios[1].text.includes("Сбор у моста");
+      for (const n of [1, 2]) await b.act(n + " wake");
+      for (let k = 0; k < 3 && !heard(b.state); k++) {
+        await b.act("1 console /group send Сбор у моста");
+        await b.until(heard, 15);
+      }
+      b.say(heard(b.state) ? "Зелёная волна — сообщение группы: рация передаёт его один раз для всех, а каждый участник подтверждает. На второй рации видно, кто написал." : "Сообщение группы не дошло, повторите шаг.");
+    },
+    async leave(b) { b.shown(1); for (const n of [1, 2]) await b.act(n + " console /group leave"); }
   },
   {
     title: "Дальний режим SF9",
@@ -239,7 +314,7 @@ export const story = [
       await b.wait(3800);
       await b.act("1 remove BT_CR2032");
       await b.act("1 pack 1");
-      const fresh = await b.until(s => s.radios[0].vault === "new", 12);
+      const fresh = await b.until(s => s.radios[0].text.includes("Первый PIN"), 12);
       b.say(fresh ? "Поставили свежие батареи, и рация включилась как новая: ни ключей, ни кодов, ни переписки." : "Рация включилась, но сброса не было: датчик ещё не был взведён.");
     },
     async leave(b) { await b.act("1 repair"); await b.act("1 pack 1"); }
@@ -257,7 +332,7 @@ export const story = [
       b.lid(1, true);
       await b.wait(1600);
       await b.act("1 panic 1");
-      await b.until(s => /ZEROIZE/.test(s.radios[0].lines[2]), 10);
+      await b.until(s => s.radios[0].text.includes("Ключи стёрты"), 10);
       await b.act("1 panic 0");
       b.say("Ключи и переписка стёрты, экран это подтверждает. Чтобы говорить снова, рации должны заново обменяться ключами.");
     }

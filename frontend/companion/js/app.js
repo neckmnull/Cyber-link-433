@@ -1,20 +1,17 @@
 'use strict';
-// Cyber-Link 433 companion: two-radio encrypted messenger without internet. One app instance per radio
-// (two in the side-by-side simulator). DOM is built only with createElement/createElementNS + textContent.
+// Cyber-Link 433 companion: two-radio encrypted messenger without internet.
+// DOM is built only with createElement/createElementNS + textContent.
 (function (CL) {
-  const { codec, lab, pair, transports: T } = CL;
+  const { codec, lab, pair } = CL;
   const MAP = CL.map;
   const NS = 'http://www.w3.org/2000/svg';
-  const QS = new URLSearchParams(location.search);
-  const SIM = QS.get('sim') === '1';
   const LIMIT = 160; // UTF-8 bytes per radio message part
   const BAT_HOURS = 0.46; // 1S2P 2x3000 mAh at ~130 mA average -> ~46 h at 100 %
   const WIDE = 860;
   const INSECURE_NOTE = 'Геопозиция и компас телефона недоступны: страница открыта с рации по обычному HTTP без https.';
   const canSecure = () => !!globalThis.isSecureContext;
-  const canGeo = () => SIM || (canSecure() && !!(navigator && navigator.geolocation));
+  const canGeo = () => canSecure() && !!(navigator && navigator.geolocation);
   const canCompass = () => canSecure() && 'DeviceOrientationEvent' in globalThis;
-  const canSerial = () => canSecure() && !!(navigator && navigator.serial);
 
   // ---------- DOM ----------
   function attrs(el, a, svg) {
@@ -49,8 +46,6 @@
     x: 'M6 6l12 12M18 6L6 18',
     warn: 'M12 3l10 18H2zM12 10v5M12 18v.01',
     wifi: 'M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.01',
-    usb: 'M12 3v13M9 6l3-3 3 3M7 10v2l5 3 5-3v-2M12 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
-    flask: 'M9 3h6M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10',
     map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
     lab: 'M3 3v18h18M7 15l4-5 3 3 5-7',
     shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
@@ -188,7 +183,7 @@
     [/лимит PIN/i, 'Слишком много попыток: рация стёрла ключи'],
     [/PIN.*4/i, 'Нужен код ровно из 4 цифр; код при принуждении должен отличаться от основного'],
     [/Ждём ACK/i, 'Рация ещё отправляет прошлое сообщение — это уйдёт следом'],
-    [/спарьте|E2EE|защищённого канала/i, 'Рации ещё не подружены'],
+    [/спарьте|E2EE|защищённого канала/i, 'Рации ещё не связаны'],
     [/согласование дальности/i, 'Рации уже переключают дальность — подождите'],
     [/длина|недопустимый/i, 'Сообщение слишком длинное или содержит недопустимые символы'],
     [/разблокируйте/i, 'Сначала введите код-пароль'],
@@ -203,6 +198,7 @@
 
   const isSosMsg = (m) => m.st === 'sos' || m.st === 'sos_tx';
   const secretMsgs = (s0) => (s0 && s0.msgs ? s0.msgs.filter((m) => !isSosMsg(m)) : []);
+  const chatMsgs = (s0, g) => secretMsgs(s0).filter((m) => !!m.g === !!g); // the group and the pair are two talks
   const rxSosMsgs = (s0) => (s0 && s0.msgs ? s0.msgs.filter((m) => m.st === 'sos') : []);
 
   // Message text conventions: "@TTL<s> " window-hide prefix, @GEO beacon, @SK sketch.
@@ -220,21 +216,18 @@
     return s('svg', { viewBox: '0 0 256 256', class: 'sk', role: 'img', 'aria-label': 'Рисунок' },
       strokes.map((p) => s('polyline', { points: p.map((q) => q.join(',')).join(' ') })));
   }
-  function deviceSvg(part) {
-    const lever = part === 'lever';
-    const pod = part === 'pod';
-    return s('svg', { class: 'device', viewBox: '0 -24 200 264', role: 'img', 'aria-label': lever ? 'Рычажок антенны сверху рации' : 'Отсек радиоблока снизу рации' },
+  function deviceSvg() {
+    return s('svg', { class: 'device', viewBox: '0 -24 200 264', role: 'img', 'aria-label': 'Отсек радиоблока снизу рации' },
       s('g', null,
         s('path', { d: 'M150 50V8' }),
         s('rect', { x: 40, y: 50, width: 120, height: 170, rx: 18 }),
         s('rect', { x: 58, y: 70, width: 84, height: 54, rx: 6 }),
         s('circle', { cx: 100, cy: 160, r: 18 }),
         s('path', { d: 'M100 148v6' }),
-        s('rect', { x: 68, y: 38, width: 22, height: 12, rx: 3, class: lever ? 'hl' : null }),
-        s('path', { d: 'M79 38l-9-14', class: lever ? 'hl' : null }),
-        s('rect', { x: 56, y: 190, width: 88, height: 20, rx: 4, class: pod ? 'hl' : null }),
-        lever ? s('path', { class: 'arrow', d: 'M40 -16l24 26M64 -4v14H50' }) : null,
-        pod ? s('path', { class: 'arrow', d: 'M100 238v-18M92 228l8-8 8 8' }) : null));
+        s('rect', { x: 68, y: 38, width: 22, height: 12, rx: 3 }),
+        s('path', { d: 'M79 38l-9-14' }),
+        s('rect', { x: 56, y: 190, width: 88, height: 20, rx: 4, class: 'hl' }),
+        s('path', { class: 'arrow', d: 'M100 238v-18M92 228l8-8 8 8' })));
   }
   function identicon(code) {
     const g = s('svg', { class: 'idc', viewBox: '0 0 6 6', role: 'img', 'aria-label': 'Узор ключа', 'shape-rendering': 'crispEdges' });
@@ -245,7 +238,11 @@
     return g;
   }
   const initials = (n) => (n.replace(/[^\p{L}\d ]/gu, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2) || '#').toUpperCase();
-  const nameOf = (s0) => store.get('name.' + s0.node + '.' + s0.peer, 'Рация #' + s0.peer);
+  // As in a phone book: the name given here, else the nick that the friend has set.
+  const nickOf = (s0) => (s0.friend && s0.friend.nick) || '';
+  const nameOf = (s0) => store.get('name.' + (s0.peer_fp || ''), '') || nickOf(s0) || 'Собеседник';
+  const numberText = (no) => (no ? String(no).padStart(4, '0') : '');
+  const knowsNicks = (s0) => typeof s0.nick === 'string'; // an older radio does not
   const avatar = (s0, big) => h('span', { class: 'av t' + (s0.peer % 4) + (big ? ' big' : ''), 'aria-hidden': 'true', text: initials(nameOf(s0)) });
 
   // ---------- geolocation & compass (only in secure contexts, or simulator) ----------
@@ -276,14 +273,14 @@
     addEventListener('deviceorientation', onOrient);
     return true;
   }
-  const myPos = (st) => (MAP.validLL(sensors.pos) ? sensors.pos : SIM && st.s && MAP.validLL(st.s.gps) ? Object.assign({ sim: true }, st.s.gps) : null);
+  const myPos = () => (MAP.validLL(sensors.pos) ? sensors.pos : null);
   function loadMarks() {
     try { return JSON.parse(store.get('marks', '[]')).filter(MAP.validLL); } catch (_) { return []; }
   }
   const marks = loadMarks();
 
   // ================= App instance =================
-  function createApp(tp, opts) {
+  function createApp(tp) {
     const st = {
       s: null, err: null, errCount: 0, zeroized: false, wipedGate: false, lastVault: '', lastSession: 0, hadE2ee: false,
       outbox: [], k: 0, draft: '', emcon: false, ttl: 0, seenAt: new Map(), prev: new Map(), retried: new Set(), win: [], sosWin: [], past: [], first: 0, keys: 0, gone: new Set(),
@@ -291,35 +288,34 @@
       sosTarget: null, swap: 0, trail: [], tracks: [], dead: null,
       hooks: new Set(), wipeHooks: new Set(),
     };
-    const root = h('section', { class: 'app', 'aria-label': tp.label });
-    let timer = 0, alive = true, epoch = 0, wipes = 0;
+    const root = h('section', { class: 'app', 'aria-label': 'Чат рации' });
+    let timer = 0, epoch = 0, wipes = 0;
 
     function wipe() {
       epoch++; wipes++;
       st.win = []; st.sosWin = []; st.past = []; st.first = 0; st.gone.clear();
       st.outbox.length = 0; st.draft = ''; st.seenAt.clear(); st.prev.clear(); st.retried.clear();
-      st.read = null; st.sas = ''; st.pairing = null; st.sosTarget = null; st.swap = 0;
+      st.read = st.readG = null; st.groupSig = undefined; st.sas = ''; st.pairing = null; st.sosTarget = null; st.swap = 0;
       st.trail.length = 0; st.tracks.length = 0;
       st.dead = null; st.chat = null; st.pane = null; st.tab = 'chats'; st.q = '';
       marks.length = 0;
-      if (!SIM) sensors.pos = null;
-      if (st.s) { st.s.msgs = []; st.s.sas = ''; st.s.peer_fp = ''; }
+      sensors.pos = null;
+      if (st.s) { st.s.msgs = []; st.s.sas = ''; st.s.peer_fp = ''; if (st.s.group) st.s.group = null; if (st.s.invite) st.s.invite = ''; }
       clearSensitiveStorage();
       root.querySelectorAll('.sheet').forEach((el) => el.close && el.close());
       st.wipeHooks.forEach((fn) => fn());
     }
 
     const app = {
-      root, st, tp, opts, repaint: paint, post, send, pump, wipe, refresh: () => refresh(),
+      root, st, repaint: paint, post, send, pump, wipe, refresh: () => refresh(),
       toast: (t) => toast(root, t), say: (t) => toast(root, P.mode === 'simple' ? human(t) : t), sheet: (t, b, o) => sheet(root, t, b, o),
       wide: () => root.clientWidth >= WIDE,
-      destroy() { alive = false; clearTimeout(timer); if (ro) ro.disconnect(); tp.close(); },
     };
 
     function enterGate(vault, zero) {
       wipe();
       st.zeroized = !!zero; st.wipedGate = !zero; st.err = null; st.errCount = 0;
-      st.s = { node: (st.s && st.s.node) || 1, peer: (st.s && st.s.peer) || 2, vault, e2ee: false, msgs: [] };
+      st.s = { name: (st.s && st.s.name) || '', node: (st.s && st.s.node) || 1, peer: (st.s && st.s.peer) || 2, vault, e2ee: false, msgs: [] };
       st.lastVault = vault; st.hadE2ee = false; st.lastSession = 0;
       paint();
     }
@@ -328,6 +324,7 @@
       const r = await tp.post(path, params);
       epoch++; // a snapshot asked for before this answer may be older than the command
       if (path === '/api/zeroize' && (r.code === 202 || r.ok)) { enterGate('Zeroized', true); return r; }
+      if (path === '/api/pin' && r.ok) wipe(); // it may have been the duress PIN
       if ((path === '/api/lock' && r.ok) || (r.code === 403 && path !== '/api/pin' && path !== '/api/provision')) { enterGate('Locked', false); return r; }
       setTimeout(refresh, 60);
       return r;
@@ -337,7 +334,7 @@
       text = (text || '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim(); // the firmware refuses line breaks
       if (!text) return;
       const parts = codec.splitText(text, LIMIT);
-      const items = parts.map((p) => ({ k: ++st.k, text: (st.ttl && !(o && o.noTtl) ? '@TTL' + st.ttl + ' ' : '') + p, hold: st.emcon && !(o && o.urgent), t0: Date.now() }));
+      const items = parts.map((p) => ({ k: ++st.k, g: st.chat === 'g', text: (st.ttl && !(o && o.noTtl) ? '@TTL' + st.ttl + ' ' : '') + p, hold: st.emcon && !(o && o.urgent), t0: Date.now() }));
       if (o && o.urgent) st.outbox.unshift(...items); else st.outbox.push(...items);
       paint();
       pump();
@@ -345,12 +342,12 @@
     let pumping = false;
     async function pump() {
       const s0 = st.s;
-      if (pumping || !s0 || !s0.e2ee) return;
-      const item = st.outbox.find((o) => !o.hold && !o.error);
+      if (pumping || !s0) return;
+      const item = st.outbox.find((o) => !o.hold && !o.error && (o.g ? s0.group : s0.e2ee));
       if (!item || s0.msgs.some((m) => m.st === 'tx_wait')) return;
       pumping = true;
       const at = wipes;
-      const r = await tp.post('/api/send', { msg: item.text });
+      const r = await tp.post('/api/send', Object.assign({ msg: item.text }, item.g ? { group: 1 } : null));
       pumping = false;
       epoch++;
       if (at !== wipes) return; // that conversation is gone, and so is its queue
@@ -361,11 +358,9 @@
     }
     async function refresh() {
       clearTimeout(timer);
-      if (!alive) return;
       const at = epoch;
       try {
         const next = await tp.state();
-        if (!alive) return;
         if (at !== epoch) { // locked, erased or sent meanwhile: ask again
           clearTimeout(timer);
           timer = setTimeout(refresh, 60);
@@ -379,11 +374,16 @@
           if (st.lastVault === 'Armed' || !st.wipedGate) { wipe(); st.wipedGate = true; }
         } else {
           st.wipedGate = false;
-          if ((st.hadE2ee && !next.e2ee) || (st.lastSession && next.session && next.session !== st.lastSession)) wipe();
+          // New keys for the same radio are no reason to forget the queue and the unfinished text.
+          const other = st.s && (next.peer_fp !== st.s.peer_fp || (st.s.msgs.length && !next.msgs.length));
+          if ((st.hadE2ee && !next.e2ee) || (st.lastSession && next.session && next.session !== st.lastSession && other)) wipe();
         }
         st.lastVault = next.vault;
         st.lastSession = next.session || 0;
         st.hadE2ee = !!next.e2ee;
+        const gs = next.group ? next.group.name + '|' + next.group.me : '';
+        if (st.groupSig && gs !== st.groupSig) st.outbox.forEach((o) => { if (o.g) o.error = 'Это уже другая группа'; }); // not for the new one
+        st.groupSig = gs;
         tie(next);
         st.s = next; st.err = null; st.errCount = 0;
       } catch (e) {
@@ -394,11 +394,15 @@
         } else {
           st.err = e.message || 'Нет связи';
           st.errCount++;
-          if (st.errCount >= 3 && st.s) { wipe(); st.s = null; st.lastVault = ''; st.hadE2ee = false; st.lastSession = 0; }
+          if (st.errCount === 1) st.lostAt = Date.now();
+          if (st.errCount >= 3 && Date.now() - st.lostAt >= 120000 && st.s) { // a phone that went round the corner comes back
+            wipe();
+            st.s = null; st.lastVault = ''; st.hadE2ee = false; st.lastSession = 0;
+          }
         }
       }
       clearTimeout(timer);
-      timer = setTimeout(refresh, tp.kind === 'sim' ? 300 : 1200);
+      timer = setTimeout(refresh, 1200);
       paint();
       pump();
     }
@@ -438,7 +442,7 @@
         st.prev.set(m.key, m.st);
       }
       if (s0.waiting_sas && s0.sas) st.sas = s0.sas;
-      const me = myPos(st);
+      const me = myPos();
       if (me && Number.isFinite(s0.rssi)) {
         const prev = st.trail[st.trail.length - 1];
         if (!prev || MAP.dist(prev, me) > 5 || now - prev.t > 10000) { st.trail.push({ lat: me.lat, lon: me.lon, rssi: s0.rssi, t: now }); if (st.trail.length > 500) st.trail.shift(); }
@@ -456,7 +460,7 @@
     };
     app.resend = (m) => {
       st.retried.add(m.key);
-      st.outbox.unshift({ k: ++st.k, text: m.text, hold: false, t0: Date.now() });
+      st.outbox.unshift({ k: ++st.k, g: !!m.g, text: m.text, hold: false, t0: Date.now() });
       paint();
       pump();
     };
@@ -469,13 +473,12 @@
 
     const list = chatList(app), dlg = dialog(app), pane = paneHost(app), tabs = tabBar(app), gate = gateView(app), keyW = keyWatch(app);
     kids(root, [list.el, dlg.el, pane.el, tabs.el, gate.el]);
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => layout()) : null;
-    if (ro) ro.observe(root);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => layout()).observe(root);
 
     function layout() {
       const w = app.wide(), s0 = st.s;
       cls(root, 'wide', w);
-      if (s0 && !s0.e2ee) st.chat = null;
+      if (s0 && !(st.chat === 'g' ? s0.group : s0.e2ee)) st.chat = null;
       else if (w && !st.chat && s0 && s0.e2ee) st.chat = s0.peer;
       if (P.mode === 'simple' && /^tool:/.test(st.pane || '')) st.pane = 'radio';
       const v = w ? 'wide' : st.pane ? 'pane' : st.chat ? 'dialog' : 'list';
@@ -491,11 +494,12 @@
       st.hooks.forEach((f) => f());
       gate.update(s0);
       const v = layout();
-      if (s0 && s0.vault === 'Armed' && st.read === null) st.read = Math.max(0, ...secretMsgs(s0).filter((m) => m.st === 'rx').map((m) => m.key));
+      if (s0 && s0.vault === 'Armed' && st.read === null) st.read = st.readG = Math.max(0, ...secretMsgs(s0).filter((m) => m.st === 'rx').map((m) => m.key));
       list.update(s0);
       if (!s0 || s0.vault !== 'Armed') return;
       if (st.chat && (v === 'wide' || v === 'dialog') && !document.hidden) {
-        for (const m of secretMsgs(s0)) if (m.st === 'rx' && m.key > st.read) st.read = m.key;
+        const read = st.chat === 'g' ? 'readG' : 'read';
+        for (const m of chatMsgs(s0, st.chat === 'g')) if (m.st === 'rx' && m.key > st[read]) st[read] = m.key;
       }
       keyW.update(s0);
       dlg.update(s0);
@@ -510,7 +514,7 @@
 
   // ================= SIMPLE views =================
   const PHRASES = ['Я в порядке', 'Где вы?', 'Жду на месте', 'Иду к вам', 'Нужна помощь'];
-  const unread = (app, s0) => secretMsgs(s0).filter((m) => m.st === 'rx' && m.key > (app.st.read || 0)).length;
+  const unread = (app, s0, g) => chatMsgs(s0, g).filter((m) => m.st === 'rx' && m.key > ((g ? app.st.readG : app.st.read) || 0)).length;
   const queued = (app, s0) => app.st.outbox.length + secretMsgs(s0).filter((m) => m.st === 'tx_wait').length;
 
   function linkStatus(s0) {
@@ -581,9 +585,10 @@
       h('span', { class: 'cm' }, h('span', { class: 'l1' }, sosRowTitle), h('span', { class: 'l2' }, sosRowPv, sosRowCnt)));
     const rows = h('div', { class: 'chats', role: 'list' });
     const mainSlot = h('div');
-    kids(rows, [sosBtn, mainSlot]);
+    const gr = groupRow(app), pe = peopleRow(app);
+    kids(rows, [sosBtn, pe.el, mainSlot, gr.el]);
     const dot = h('i', { class: 'dot' }), rtx = h('span');
-    const radio = h('button', { class: 'radio-row', onclick: () => (SIM ? simPop(app) : app.panel('radio')) }, icon(SIM ? 'flask' : 'radio'), dot, rtx);
+    const radio = h('button', { class: 'radio-row', onclick: () => app.panel('radio') }, icon('radio'), dot, rtx);
     const el = h('aside', { class: 'side', 'aria-label': 'Чаты' },
       h('header', { class: 'lh' }, h('button', { class: 'ib', 'aria-label': 'Меню рации', onclick: () => app.panel('radio') }, icon('menu')), q),
       h('div', { class: 'folders', role: 'tablist', 'aria-label': 'Папки' }, fb), sosBar, rows, radio);
@@ -598,6 +603,8 @@
         if (!s0) {
           cls(sosBar, 'hidden', true);
           cls(sosBtn, 'hidden', true);
+          cls(gr.el, 'hidden', true);
+          cls(pe.el, 'hidden', true);
           txt(rtx, st.err ? 'Нет связи с рацией' : 'Соединение…');
           dot.className = 'dot ' + (st.err ? 'bad' : 'warn');
           if (sig !== 'load') { sig = 'load'; put(mainSlot, [1, 2].map(() => h('div', { class: 'chat skel', 'aria-hidden': 'true' }, h('span', { class: 'av' }), h('span', { class: 'cm' }, h('i'), h('i'))))); }
@@ -612,14 +619,16 @@
           txt(sosRowPv, 'Не из секретного чата: ' + (ps.label || (ps.geo ? 'координаты ' + ps.geo.lat.toFixed(4) + ', ' + ps.geo.lon.toFixed(4) : ps.text)));
           txt(sosRowCnt, String(rxSos.length));
         }
-        const qn = queued(app, s0), un = unread(app, s0);
-        txt(fb[0].lastChild, s0.e2ee && un ? String(un) : '');
+        const qn = queued(app, s0), un = unread(app, s0), ug = unread(app, s0, true);
+        txt(fb[0].lastChild, (s0.e2ee ? un : 0) + ug ? String((s0.e2ee ? un : 0) + ug) : '');
+        gr.update(s0, ug);
+        pe.update(s0);
         txt(fb[1].lastChild, qn ? String(qn) : '');
         const pct = s0.bat_present ? ' · ' + s0.bat_pct + '%' : '';
-        txt(rtx, (SIM ? 'Стенд · ' : '') + 'Рация #' + s0.node + pct + ' · 433.175 МГц' + (st.err ? ' · нет связи' : ''));
-        dot.className = 'dot ' + (st.err ? 'bad' : s0.ant === false ? 'warn' : 'ok');
-        const sec = secretMsgs(s0);
-        const all = sec.map((m) => ({ t: m.text, m })).concat(st.outbox.map((o) => ({ t: o.text, o })));
+        txt(rtx, 'Рация ' + (s0.name || '') + pct + ' · 433.175 МГц' + (st.err ? ' · нет связи' : ''));
+        dot.className = 'dot ' + (st.err ? 'bad' : 'ok');
+        const sec = chatMsgs(s0);
+        const all = sec.map((m) => ({ t: m.text, m })).concat(st.outbox.filter((o) => !o.g).map((o) => ({ t: o.text, o })));
         const last = all[all.length - 1];
         const name = nameOf(s0);
         let k;
@@ -631,7 +640,7 @@
           sig = k;
           put(mainSlot, k === 'pair' ? pc.el
             : k === 'q0' ? empty('check2', 'Очередь пуста', 'Все сообщения отправлены.')
-              : k === 'none' ? empty('search', 'Ничего не найдено', null) : r.el);
+              : k === 'none' ? (askedNumber(st) ? null : empty('search', 'Ничего не найдено', null)) : r.el);
         }
         if (k === 'pair') { pc.update(s0); return; }
         if (k !== 'chat') return;
@@ -646,6 +655,111 @@
         cls(r.badge, 'hidden', !un);
       },
     };
+  }
+
+  // Looking for a radio by its number, and the one who has found us.
+  async function find(app, no) {
+    const r = await app.post('/api/find', { do: 'find', no });
+    if (!r.ok) app.toast(r.text);
+  }
+  const askedNumber = (st) => (/^#?(\d{1,4})$/.exec(st.q) || [])[1]; // typed into the search
+  function askNumber(app) {
+    const no = prompt('Номер рации: четыре цифры вверху её экрана');
+    if (no) find(app, no.trim());
+  }
+  function peopleRow(app) {
+    const st = app.st;
+    const act = async (what) => { const r = await app.post('/api/find', { do: what }); if (!r.ok || what === 'call') app.toast(r.text); };
+    const box = h('div', { class: 'empty hidden', role: 'alert' });
+    const go = row('search', '', 'По радио, рядом и через другие рации', null, () => { find(app, askedNumber(st)); });
+    let sig = '';
+    st.wipeHooks.add(() => { put(box); sig = ''; });
+    const btn = (kind, label, fn) => h('button', { class: kind, onclick: fn }, label);
+    return {
+      el: h('div', null, box, go),
+      update(s0) {
+        cls(this.el, 'hidden', !knowsNicks(s0));
+        const asked = askedNumber(st);
+        cls(go, 'hidden', !asked);
+        if (asked) txt(go.querySelector('b'), 'Найти рацию ' + numberText(asked));
+        const c = s0.call, f = s0.find, k = JSON.stringify([c, f]);
+        if (k === sig) return;
+        sig = k;
+        cls(box, 'hidden', !c && !f);
+        const no = f && numberText(f.no);
+        if (c) put(box, h('b', { text: c.nick + ' хочет связаться' }), h('p', { text: (c.no ? 'Рация ' + numberText(c.no) : 'Рация без номера') + '. Потом сверьте код из 6 цифр. Личный чат перейдёт к этой рации.' }),
+          h('div', { class: 'chips' }, btn('primary', 'Принять', () => act('accept')), btn('flat', 'Отказаться', () => act('decline'))));
+        else if (f && f.st === 'found') put(box, h('b', { text: f.nick }), h('p', { text: 'Рация ' + no + (f.hops ? ' · через ' + f.hops : ' · напрямую') + '. Назваться можно кем угодно, поэтому потом сверьте код. Личный чат перейдёт к этой рации.' }),
+          h('div', { class: 'chips' }, btn('primary', 'Связать', () => act('call')), btn('flat', 'Закрыть', () => act('stop'))));
+        else if (f && f.st === 'none') put(box, h('b', { text: 'Рация ' + no + ' не ответила' }), h('p', { text: 'Она далеко, выключена, закрыта кодом или у неё нет ника.' }),
+          h('div', { class: 'chips' }, btn('primary', 'Ещё раз', () => find(app, f.no)), btn('flat', 'Закрыть', () => act('stop'))));
+        else if (f) put(box, h('div', { class: 'loader' }), h('b', { text: 'Ищу рацию ' + no }), btn('flat', 'Отмена', () => act('stop')));
+      },
+    };
+  }
+
+  // The second line of the list: the group, an invitation to it, or the offer to create one.
+  function groupRow(app) {
+    const st = app.st;
+    const name = h('b'), pv = h('span', { class: 'pv' }), badge = h('span', { class: 'badge' }), av = h('span');
+    const chat = h('button', { class: 'chat', role: 'listitem', onclick: () => app.openChat('g') }, av, h('span', { class: 'cm' }, h('span', { class: 'l1' }, name), h('span', { class: 'l2' }, pv, badge)));
+    const ask = h('b');
+    const act = async (what) => { const r = await app.post('/api/group', { do: what }); app.toast(r.text); };
+    const invite = h('div', { class: 'empty', role: 'alert' }, ask, h('div', { class: 'chips' },
+      h('button', { class: 'primary', onclick: () => act('accept') }, 'Вступить'), h('button', { class: 'flat', onclick: () => act('decline') }, 'Отказаться')));
+    const create = row('link', 'Создать группу', 'До 8 раций с общим ключом', null, () => groupForm(app, 'create'));
+    st.wipeHooks.add(() => { txt(name, ''); txt(pv, ''); txt(ask, ''); txt(badge, ''); put(av); delete av.dataset.n; });
+    return {
+      el: h('div', null, invite, chat, create),
+      update(s0, un) {
+        cls(this.el, 'hidden', !('group' in s0)); // an older radio
+        cls(invite, 'hidden', !s0.invite);
+        txt(ask, 'Вас зовут в группу «' + (s0.invite || '') + '»');
+        cls(create, 'hidden', !!s0.group || !!s0.invite || !s0.e2ee);
+        cls(chat, 'hidden', !s0.group);
+        if (!s0.group) return;
+        const last = chatMsgs(s0, true).pop();
+        if (av.dataset.n !== s0.group.name) { av.dataset.n = s0.group.name; put(av, groupAv(s0)); }
+        txt(name, s0.group.name);
+        txt(pv, last ? (last.who || 'Вы') + ': ' + preview(last.text) : 'Участников: ' + s0.group.members.length);
+        cls(chat, 'sel', app.wide() && st.chat === 'g');
+        txt(badge, un ? String(un) : '');
+        cls(badge, 'hidden', !un);
+      },
+    };
+  }
+  const groupAv = (s0) => h('span', { class: 'av t3', 'aria-hidden': 'true', text: initials(s0.group.name) });
+  function groupForm(app, what) {
+    const field = (label) => h('input', { class: 'call', maxlength: 16, 'aria-label': label, placeholder: label });
+    const name = field(what === 'create' ? 'Название группы' : 'Имя участника'), me = field('Ваше имя');
+    me.value = app.st.s.nick || '';
+    if (what === 'invite') name.value = nickOf(app.st.s);
+    let close;
+    const go = async () => {
+      const r = await app.post('/api/group', { do: what, name: name.value.trim(), me: me.value.trim() });
+      if (r.ok) close();
+      app.toast(r.text);
+    };
+    close = app.sheet(what === 'create' ? 'Новая группа' : 'Пригласить в группу', h('div', { class: 'stack' },
+      h('p', { class: 'dim', text: what === 'create' ? 'Создатель приглашает и исключает. Имена до 8 русских букв.' : 'В группу войдёт рация, с которой вы сейчас связаны. Она должна согласиться.' }),
+      name, what === 'create' ? me : null, h('button', { class: 'primary', onclick: go }, what === 'create' ? 'Создать' : 'Пригласить')));
+  }
+  function groupSheet(app) {
+    const g = app.st.s.group;
+    if (!g) return;
+    let close;
+    const act = async (what, name, sure) => {
+      if (!confirm(sure)) return;
+      const r = await app.post('/api/group', { do: what, name });
+      close();
+      app.toast(r.text);
+    };
+    const leader = g.me === 0;
+    close = app.sheet('Группа «' + g.name + '»', h('div', { class: 'stack' }, g.members.map((m) => row('link', m.n,
+      [m.i === g.me ? 'это вы' : m.in === false ? 'ждём подтверждения' : Number.isFinite(m.s) ? 'слышали ' + sinceText(m.s * 1000) : 'ещё не слышали', m.i ? '' : 'создатель'].filter(Boolean).join(' · '),
+      leader && m.i ? h('button', { class: 'flat', onclick: () => act('remove', String(m.i), 'Исключить: ' + m.n + '? У остальных сменится ключ.') }, 'Исключить') : h('span'))),
+      leader ? h('button', { class: 'primary', onclick: () => { close(); groupForm(app, 'invite'); } }, 'Пригласить') : null,
+      h('button', { class: 'flat', onclick: () => act('leave', '', leader ? 'Выйти? Без создателя никто не сможет приглашать и менять ключ.' : 'Выйти из группы?') }, 'Выйти из группы')));
   }
 
   // Not paired yet: reflects firmware `pair` field (1/2 = searching, 3 = waiting SAS, 4 = waiting peer confirm, 6 = MITM) + SOS without pairing.
@@ -673,7 +787,7 @@
         const pr = s0.pair || 0;
         if (pr >= 3 && st.pairing === 'search') { st.pairing = null; clearTimeout(tm); }
         const sosState = s0.sos ? '1:' + (s0.sos_sent || 0) : '0';
-        const k = [pr, !!s0.resuming, st.pairing, P.mode, sosState].join('|');
+        const k = [pr, !!s0.resuming, st.pairing, P.mode, sosState, knowsNicks(s0)].join('|');
         if (k === sig) return;
         sig = k;
         const sosAction = s0.sos
@@ -686,7 +800,7 @@
             h('button', { class: 'flat', onclick: cancelPair }, 'Отмена')];
         } else if (pr === 1 || pr === 2 || st.pairing === 'search') {
           content = [h('div', { class: 'loader' }), h('b', { text: 'Ждём вторую рацию…' }),
-            h('p', { text: 'Нажмите «Подружить» на второй рации — она должна быть включена.' }),
+            h('p', { text: 'Нажмите «Связать» на второй рации или примите на ней запрос.' }),
             h('button', { class: 'flat', onclick: cancelPair }, 'Отмена')];
         } else if (pr === 3) {
           content = [h('b', { text: 'Сверьте код на обеих рациях' }),
@@ -694,15 +808,16 @@
         } else if (pr === 6) {
           content = [h('b', { text: 'Тревога: коды не совпали' }),
             h('p', { text: 'Обнаружена подмена ключа в эфире. Проверьте обе рации и начните заново.' }),
-            h('button', { class: 'primary', onclick: () => start() }, icon('link'), 'Подружить заново')];
+            h('button', { class: 'primary', onclick: () => start() }, icon('link'), 'Связать заново')];
         } else if (s0.resuming) {
           content = [h('div', { class: 'loader' }), h('b', { text: 'Восстанавливаем связь…' }),
             h('p', { text: 'Рация ищет уже знакомого собеседника в эфире.' }),
-            h('button', { class: 'flat', onclick: () => start() }, 'Подружить с новой рацией')];
+            h('button', { class: 'flat', onclick: () => start() }, 'Связать с новой рацией')];
         } else {
           content = [h('b', { text: st.pairing === 'timeout' ? 'Вторая рация не нашлась' : 'Новый секретный чат' }),
-            h('p', { text: st.pairing === 'timeout' ? 'Проверьте, что вторая рация включена и лежит рядом, и попробуйте ещё раз.' : 'Положите вторую рацию рядом и нажмите «Подружить» на обеих. Маяк SOS работает и без спаривания.' }),
-            h('button', { class: 'primary', onclick: () => start() }, icon('link'), st.pairing === 'timeout' ? 'Попробовать ещё раз' : 'Подружить рации'),
+            h('p', { text: st.pairing === 'timeout' ? 'Проверьте, что вторая рация включена и лежит рядом, и попробуйте ещё раз.' : 'Положите вторую рацию рядом и нажмите «Связать» на обеих. Маяк SOS работает и без спаривания.' }),
+            h('button', { class: 'primary', onclick: () => start() }, icon('link'), st.pairing === 'timeout' ? 'Попробовать ещё раз' : 'Связать рации'),
+            knowsNicks(s0) ? h('button', { class: 'flat', onclick: () => askNumber(app) }, icon('search'), 'Найти рацию по номеру') : null,
             proPairExtras(app, start)];
         }
         put(el, h('span', { class: 'ei' }, icon('lock')), content, sosAction);
@@ -712,8 +827,7 @@
 
   function humanStatus(app, s0) {
     if (app.st.err) return ['bad', 'нет связи с рацией'];
-    if (!s0.e2ee) return ['warn', s0.pair === 4 ? 'ждём вторую рацию' : s0.resuming ? 'восстанавливаем связь…' : 'рации ещё не подружены'];
-    if (s0.ant === false) return ['warn', 'антенна выключена · сообщения ждут в очереди'];
+    if (!s0.e2ee) return ['warn', s0.pair === 4 ? 'ждём вторую рацию' : s0.resuming ? 'восстанавливаем связь…' : 'рации ещё не связаны'];
     if (s0.pod_ok === false || s0.mtu === 0) return ['bad', 'радиоблок не отвечает'];
     return linkStatus(s0);
   }
@@ -726,23 +840,22 @@
       const left = 20 - Math.floor((Date.now() - st.swap) / 1000);
       return { k: 'warn', ic: 'bat', t: left > 0 ? 'Замена батареи: память держится ещё ' + left + ' сек' : 'Время вышло: если рация погасла, включите её и введите код', a: 'Готово', fn: () => { st.swap = 0; app.repaint(); } };
     }
-    if (s0.ant === false) return { k: 'warn', ic: 'warn', t: 'Антенна выключена рычажком сверху рации', a: 'Подсказка', fn: () => hint(app, 'lever') };
-    if (s0.pod_ok === false || s0.mtu === 0) return { k: 'warn', ic: 'warn', t: 'Радиоблок не вставлен в отсек снизу', a: 'Подсказка', fn: () => hint(app, 'pod') };
+    if (s0.pod_ok === false || s0.mtu === 0) return { k: 'warn', ic: 'warn', t: 'Радиоблок не вставлен в отсек снизу', a: 'Подсказка', fn: () => hint(app) };
     return null;
   }
-  function hint(app, part) {
+  function hint(app) {
     let close;
-    const body = h('div', { class: 'stack c' }, deviceSvg(part),
-      h('p', { text: part === 'lever' ? 'Щёлкните рычажок антенны сверху рации. Сообщения уже ждут в очереди и улетят сами.' : 'Вставьте радиоблок в отсек снизу рации до щелчка. Сообщения подождут.' }),
+    const body = h('div', { class: 'stack c' }, deviceSvg(),
+      h('p', { text: 'Вставьте радиоблок в отсек снизу рации до щелчка. Сообщения подождут.' }),
       h('button', { class: 'primary', onclick: () => close() }, 'Понятно'));
-    close = app.sheet(part === 'lever' ? 'Где рычажок антенны' : 'Где отсек радиоблока', body, { cls: 'modal' });
+    close = app.sheet('Где отсек радиоблока', body, { cls: 'modal' });
   }
 
   function dialog(app) {
     const st = app.st;
     const back = h('button', { class: 'ib back', 'aria-label': 'Назад к чатам', onclick: app.closeChat }, icon('back'));
     const av = h('span'), name = h('b'), stat = h('span', { class: 'stat' });
-    const who = h('button', { class: 'who', onclick: () => app.panel('info') }, av, h('span', { class: 'wt' }, name, stat));
+    const who = h('button', { class: 'who', onclick: () => (st.chat === 'g' ? groupSheet(app) : app.panel('info')) }, av, h('span', { class: 'wt' }, name, stat));
     const proBtn = h('button', { class: 'pill', 'aria-pressed': 'false', onclick: () => setPref('mode', P.mode === 'pro' ? 'simple' : 'pro') }, 'PRO');
     const head = h('header', { class: 'dh' }, back, who, proBtn,
       h('button', { class: 'ib', 'aria-label': 'Где свои', onclick: () => app.panel('find') }, icon('compass')),
@@ -771,7 +884,7 @@
       h('button', { class: 'ib', 'aria-label': 'Вложение', onclick: () => attachSheet(app) }, icon('clip')),
       h('div', { class: 'fld' }, ta, parts, ttlB, kbB),
       h('button', { class: 'snd', 'aria-label': 'Отправить', onclick: go }, icon('send')));
-    const voidEl = empty('chat', 'Выберите чат', 'Подружите рации, чтобы начать защищённую переписку.');
+    const voidEl = empty('chat', 'Выберите чат', 'Свяжите рации, чтобы начать защищённую переписку.');
     const el = h('main', { class: 'dlg' }, voidEl, head, bar, sosAlert, feed, xray.el, kbd, comp);
     const items = new Map();
     let barSig = '', sosSig = '', kbSig = null, hasChat = null;
@@ -792,7 +905,7 @@
       const p = parseMsg(text);
       if (p.sk) { put(r.body, sketchSvg(p.sk)); r.el.classList.add('media'); }
       else if (p.geo) {
-        const me = myPos(st);
+        const me = myPos();
         put(r.body, s('svg', { class: 'geo', viewBox: '0 0 240 120', role: 'img', 'aria-label': 'Точка на карте' },
           s('path', { class: 'gr', d: 'M0 30h240M0 60h240M0 90h240M40 0v120M80 0v120M120 0v120M160 0v120M200 0v120' }),
           s('path', { class: 'rd', d: 'M-10 104C60 84 90 98 140 64S220 22 250 28' }),
@@ -812,24 +925,24 @@
       }
       const m = it.m;
       if (m.st === 'rx') return [null, '', ''];
+      if (m.g && m.st === 'tx_ack') return ['check2', 'Дошло всем', 'ok'];
+      if (m.st === 'tx_part') return ['alert', 'Дошло не всем: ' + m.got + ' из ' + m.of, 'bad'];
       if (m.st === 'tx_ack') return ['check2', 'Доставлено', 'ok'];
       if (m.st === 'tx_fail') return ['alert', 'Не доставлено', 'bad'];
-      if (m.st === 'tx_wait') {
-        if (m.q === 'ant' || s0.ant === false) return ['clock', 'Ждёт включения антенны', ''];
-        return ['check', (m.att || 1) > 1 ? 'Отправляется, попытка ' + m.att + ' из 3' : 'Отправляется', 'sending'];
-      }
+      if (m.st === 'tx_wait') return ['check', 'Отправляется', 'sending'];
       return ['clock', 'Статус не подтверждён', ''];
     }
     return {
       el,
       focus() { if (app.wide() || matchMedia('(pointer: fine)').matches) setTimeout(() => ta.focus(), 0); },
       update(s0) {
-        const has = !!(st.chat && s0.e2ee);
+        const g = st.chat === 'g', has = !!(st.chat && (g ? s0.group : s0.e2ee));
         if (has !== hasChat) { hasChat = has; cls(el, 'void', !has); if (has) { ta.value = st.draft; grow(); upd(); } }
         if (!has) return;
-        txt(name, nameOf(s0));
-        if (av.dataset.n !== name.textContent + s0.peer) { av.dataset.n = name.textContent + s0.peer; put(av, avatar(s0)); }
-        const [k, t] = P.mode === 'pro' ? proStatus(app, s0) : humanStatus(app, s0);
+        txt(name, g ? s0.group.name : nameOf(s0));
+        const face = name.textContent + st.chat;
+        if (av.dataset.n !== face) { av.dataset.n = face; put(av, g ? groupAv(s0) : avatar(s0)); }
+        const [k, t] = g ? ['', 'участников: ' + s0.group.members.length] : P.mode === 'pro' ? proStatus(app, s0) : humanStatus(app, s0);
         stat.className = 'stat ' + k;
         txt(stat, t);
         proBtn.setAttribute('aria-pressed', String(P.mode === 'pro'));
@@ -861,7 +974,7 @@
 
         const now = Date.now();
         cls(more, 'hidden', !st.first);
-        const all = st.past.concat(secretMsgs(s0)).map((m) => ({ key: 'm' + m.key, m })).concat(st.outbox.map((o) => ({ key: 'o' + o.k, o })));
+        const all = st.past.filter((m) => !!m.g === g).concat(chatMsgs(s0, g)).map((m) => ({ key: 'm' + m.key, m })).concat(st.outbox.filter((o) => !!o.g === g).map((o) => ({ key: 'o' + o.k, o })));
         const keep = [];
         for (const it of all) {
           const text = it.m ? it.m.text : it.o.text;
@@ -870,12 +983,12 @@
           if (ttl && now - born > ttl * 1000) st.gone.add(it.key); // for good, even if the clock is set back
           if (st.gone.has(it.key)) continue;
           let r = items.get(it.key);
-          if (!r) { r = bubble(); items.set(it.key, r); fill(r, text, it.m && it.m.st === 'rx'); txt(r.time, it.m && it.m.old ? 'раньше' : hhmm(born)); }
+          if (!r) { r = bubble(); items.set(it.key, r); fill(r, text, it.m && it.m.st === 'rx'); if (it.m && it.m.who) r.body.prepend(h('b', { class: 'wn', text: it.m.who })); txt(r.time, it.m && it.m.old ? 'раньше' : hhmm(born)); }
           r.it = it;
           keep.push(r);
           const [ic, label, k2] = statusOf(it, s0);
           const left = ttl ? Math.max(0, Math.ceil(ttl - (now - born) / 1000)) : 0;
-          const tag = (it.m && it.m.open ? 'открыто ' : '') + (P.mode === 'pro' ? proTag(it, s0) : '');
+          const tag = (it.m && it.m.g && it.m.st !== 'rx' ? it.m.got + ' из ' + it.m.of + ' ' : '') + (it.m && it.m.open ? 'открыто ' : '') + (P.mode === 'pro' ? proTag(it, s0) : '');
           const sig = ic + label + left + tag + (it.m && st.retried.has(it.m.key));
           if (sig === r.sig) continue;
           r.sig = sig;
@@ -1022,11 +1135,20 @@
       st.sas ? h('div', { class: 'code', text: pair.sasPairs(st.sas).join(' · ') }) : null,
       fp ? h('div', { class: 'mono dim', text: 'Отпечаток собеседника: ' + fp }) : null,
       h('h3', { text: 'Ключ шифрования' }),
-      h('p', { class: 'dim', text: s0 && s0.e2ee ? 'Переписка с ' + nameOf(s0) + ' зашифрована на самой рации.' : 'Рации ещё не подружены.' }),
+      h('p', { class: 'dim', text: s0 && s0.e2ee ? 'Переписка с ' + nameOf(s0) + ' зашифрована на самой рации.' : 'Рации ещё не связаны.' }),
       st.sas ? proKeyLine(st.sas) : null, h('button', { class: 'primary', onclick: () => close() }, 'Закрыть')), { cls: 'modal' });
   }
 
   // Passcode gate: strictly 4 digits everywhere. Duress PIN is honestly named and explained.
+  // The radio has the app on its card: a phone needs no internet for it.
+  const appFits = (s0) => !!(s0 && s0.app) && /Android/.test(navigator.userAgent || '');
+  const appSize = (s0) => Math.max(1, Math.round(s0.app / 1048576)) + ' МБ';
+  function getApp(app) {
+    h('a', { href: '/app.apk', download: 'cyber-link.apk' }).click();
+    app.toast('Скачиваем с рации. Потом откройте файл и разрешите установку.');
+  }
+  const appOffer = (app) => appFits(app.st.s) ? h('button', { class: 'flat', onclick: () => getApp(app) }, icon('download'), 'Скачать приложение · ' + appSize(app.st.s)) : null;
+
   function gateView(app) {
     const st = app.st;
     const el = h('div', { class: 'gate hidden', tabindex: '-1' });
@@ -1060,7 +1182,7 @@
       return h('div', { class: 'lock' }, h('span', { class: 'ei' }, icon('lock')), h('h2', { text: title }), sub ? h('p', { class: 'dim', text: sub }) : null, dots, live, err, h('div', { class: 'pad' }, keys), extra || null);
     }
     function provision(step, first, msg) {
-      if (step === 1) put(el, pad('Придумайте PIN-код', 'Ровно 4 цифры: столько вводится кнопками рации при включении.', (v) => { provision(2, v); }, null, msg));
+      if (step === 1) put(el, pad('Придумайте PIN-код', 'Ровно 4 цифры: столько вводится кнопками рации при включении.', (v) => { provision(2, v); }, appOffer(app), msg));
       else if (step === 2) put(el, pad('Повторите PIN-код', null, (v) => { if (v !== first) provision(1, null, 'Коды не совпали — придумайте заново'); else provision(3, v); }));
       else {
         const finish = async (d) => {
@@ -1085,38 +1207,18 @@
         press = null;
         if (k === 'Uninitialized') provision(1);
         else if (k === 'Locked') {
-          put(el, pad('Введите PIN-код', '4 цифры для доступа к рации', async (v) => { const r = await app.post('/api/pin', { pin: v, min: minutes() }); return r.ok ? '' : human(r.text); }));
+          put(el, pad('Введите PIN-код', '4 цифры для доступа к рации', async (v) => { const r = await app.post('/api/pin', { pin: v, min: minutes() }); return r.ok ? '' : human(r.text); }, appOffer(app)));
           el.focus();
         } else if (k === 'Zeroized') {
           put(el, h('div', { class: 'lock' }, h('span', { class: 'ei bad' }, icon('trash')), h('h2', { text: 'Рация очищена' }),
-            h('p', { class: 'dim', text: 'Все секретные ключи уничтожены, локальные данные окна стёрты. Перезагрузите рацию или задайте новые коды.' }),
-            SIM ? h('button', { class: 'flat', onclick: () => provision(1) }, 'Создать новые коды на стенде') : null));
+            h('p', { class: 'dim', text: 'Все секретные ключи уничтожены, локальные данные окна стёрты. Перезагрузите рацию или задайте новые коды.' })));
         } else if (k === 'err') {
           put(el, h('div', { class: 'lock' }, h('span', { class: 'ei bad' }, icon('wifi')), h('h2', { text: 'Нет связи с рацией' }),
             h('p', { class: 'dim', text: 'Включите на рации «Wi-Fi чат», подключите устройство к её сети и откройте 192.168.4.1.' }),
-            h('button', { class: 'primary', onclick: () => { st.err = null; st.errCount = 0; sig = ''; app.repaint(); app.refresh(); } }, icon('retry'), 'Проверить снова'),
-            h('button', { class: 'flat', onclick: () => chooseTransport(app) }, 'Другой способ подключения'),
-            h('button', { class: 'flat', onclick: () => { const u = new URL(location.href); u.searchParams.set('sim', '1'); location.href = u.toString(); } }, 'Открыть стенд: две рации на экране')));
+            h('button', { class: 'primary', onclick: () => { st.err = null; st.errCount = 0; sig = ''; app.repaint(); app.refresh(); } }, icon('retry'), 'Проверить снова')));
         }
       },
     };
-  }
-
-  function chooseTransport(app) {
-    let close;
-    const body = h('div', { class: 'menu' },
-      row('wifi', 'Wi-Fi рации', 'Устройство в сети рации, адрес 192.168.4.1', null, () => { close(); go(false); }),
-      canSerial() ? row('usb', 'Провод USB-C', 'Компьютер с поддержкой последовательного порта', null, () => connectSerial()) : null,
-      row('flask', 'Стенд (симулятор)', 'Две виртуальные рации на экране, без железа', null, () => { close(); go(true); }));
-    close = app.sheet('Подключение', body);
-    async function connectSerial() {
-      const why = T.WebSerialTransport.unavailable();
-      if (why) { put(body, empty('lock', 'Подключение недоступно', why)); return; }
-      const t = new T.WebSerialTransport();
-      try { await t.connect(); close(); mount(t); }
-      catch (e) { put(body, empty('lock', 'Подключение не открыто', e.name === 'NotFoundError' ? 'Порт не выбран.' : e.message)); }
-    }
-    function go(sim) { const u = new URL(location.href); if (sim) u.searchParams.set('sim', '1'); else u.searchParams.delete('sim'); location.href = u.toString(); }
   }
 
   function tabBar(app) {
@@ -1127,7 +1229,7 @@
       el: h('nav', { class: 'tabs', role: 'tablist' }, btns),
       update(s0) {
         btns.forEach((b, i) => b.setAttribute('aria-selected', String(app.st.tab === tabs[i][0])));
-        const n = s0.e2ee ? unread(app, s0) : 0;
+        const n = (s0.e2ee ? unread(app, s0) : 0) + unread(app, s0, true);
         txt(badge, String(n));
         cls(badge, 'hidden', !n);
       },
@@ -1162,12 +1264,13 @@
   function infoPane(app) {
     const st = app.st;
     const av = h('span'), name = h('input', { class: 'name', 'aria-label': 'Имя собеседника', maxlength: 32, autocomplete: 'off' }), stat = h('p', { class: 'stat' });
-    name.addEventListener('change', () => { const s0 = st.s; const v = name.value.trim(); if (s0 && v) store.set('name.' + s0.node + '.' + s0.peer, v); app.repaint(); });
+    name.addEventListener('change', () => { const s0 = st.s; const v = name.value.trim(); if (s0) store.set('name.' + (s0.peer_fp || ''), v === nickOf(s0) ? '' : v); nsig = ''; name.blur(); app.repaint(); });
+    const who = h('p', { class: 'dim' });
     let nsig = '';
     st.wipeHooks.add(() => { name.value = ''; nsig = ''; });
     const where = row('compass', 'Где свои', '', null, () => app.panel('find'));
     const tel = proTelemetry(app);
-    const el = h('div', { class: 'stack' }, h('div', { class: 'card hero' }, av, name, stat),
+    const el = h('div', { class: 'stack' }, h('div', { class: 'card hero' }, av, name, who, stat),
       h('div', { class: 'grp' }, where, row('lock', 'Ключ шифрования', 'Сверить узор и отпечаток', null, () => keyInfo(app)),
         canGeo() ? row('pin', 'Отправить мою геопозицию', 'Собеседник увидит стрелку на вас', null, () => sendGeo(app)) : null), tel.el);
     return {
@@ -1178,7 +1281,8 @@
         const [k, t] = humanStatus(app, s0);
         stat.className = 'stat ' + k;
         txt(stat, t);
-        const me = myPos(st), peer = app.peerGeo();
+        txt(who, [nickOf(s0) && nickOf(s0) !== n ? 'ник ' + nickOf(s0) : '', s0.friend && s0.friend.no ? 'рация ' + numberText(s0.friend.no) : ''].filter(Boolean).join(' · '));
+        const me = myPos(), peer = app.peerGeo();
         where.sub(me && peer ? distText(MAP.dist(me, peer)) + ' от вас' : peer ? peer.lat.toFixed(5) + ', ' + peer.lon.toFixed(5) : 'Собеседник ещё не прислал точку');
         tel.update(s0);
       },
@@ -1203,7 +1307,7 @@
     });
     const cv = h('canvas', { class: 'cv-map', 'aria-label': 'Схема ориентиров без интернета' });
     const m = MAP.createMap(cv, { big: true });
-    const addMark = (kind) => { const me = myPos(st); if (!me) { app.toast(canGeo() ? 'Сначала нужна ваша точка' : INSECURE_NOTE); return; } marks.push({ kind, lat: me.lat, lon: me.lon }); store.set('marks', JSON.stringify(marks.slice(-50))); m.set({ marks }); };
+    const addMark = (kind) => { const me = myPos(); if (!me) { app.toast(canGeo() ? 'Сначала нужна ваша точка' : INSECURE_NOTE); return; } marks.push({ kind, lat: me.lat, lon: me.lon }); store.set('marks', JSON.stringify(marks.slice(-50))); m.set({ marks }); };
     const markRow = h('div', { class: 'chips' }, Object.entries(MAP.MARKS).map(([k, t]) => h('button', { class: 'chip', onclick: () => addMark(k) }, t)));
     const el = h('div', { class: 'stack' }, sosBanner, slot, box,
       h('div', { class: 'grp' }, row('audio', 'Искать по силе сигнала', 'Чем чаще писк, тем сильнее принятый радиосигнал', beep)),
@@ -1214,7 +1318,7 @@
       el,
       shown() { if (canGeo()) watchPos(); requestAnimationFrame(() => m.draw()); },
       update(s0) {
-        const me = myPos(st), peer = app.peerGeo(), sosT = st.sosTarget;
+        const me = myPos(), peer = app.peerGeo(), sosT = st.sosTarget;
         const target = sosT || peer;
         cls(sosBanner, 'hidden', !sosT);
         if (sosT) {
@@ -1232,7 +1336,7 @@
             : key === 'nogeo' ? empty('pin', 'Геолокация не поддерживается', 'Этот браузер не предоставляет координаты странице.')
               : key === 'perm' ? empty('lock', 'Доступ к геолокации закрыт', 'Доступ к местоположению отклонён в настройках браузера.')
                 : key === 'wait' ? empty('pin', 'Определяем, где вы…', 'Выйдите на открытое место, если долго нет координат.')
-                  : key === 'nopeer' ? empty('pin', 'Точка собеседника не получена', s0.e2ee ? 'Попросите собеседника прислать геопозицию.' : 'Сначала подружите рации.', s0.e2ee ? h('button', { class: 'flat', onclick: () => app.send('Где вы? Пришлите точку') }, 'Попросить точку') : null) : null);
+                  : key === 'nopeer' ? empty('pin', 'Точка собеседника не получена', s0.e2ee ? 'Попросите собеседника прислать геопозицию.' : 'Сначала свяжите рации.', s0.e2ee ? h('button', { class: 'flat', onclick: () => app.send('Где вы? Пришлите точку') }, 'Попросить точку') : null) : null);
         }
         cls(box, 'hidden', key !== 'ok');
         cls(compassBtn, 'hidden', !canCompass() || sensors.heading !== null);
@@ -1275,7 +1379,13 @@
     const hopsRow = row('radio', 'Раций по пути', 'От 1 до 15, на обеих рациях одинаково', hops);
     const days = entry('key_days', 'key_days', 'Новые ключи раз в столько дней, от 1 до 30', 30);
     const daysRow = row('lock', 'Срок ключей, дней', 'От 1 до 30', days);
+    const appRow = row('download', 'Приложение для Android', '', null, () => getApp(app));
     const call = entry('callsign', 'callsign', 'Позывной');
+    const nick = entry('nick', 'nick', 'Мой ник');
+    nick.maxLength = 16;
+    nick.addEventListener('input', () => { nick.value = nick.value.replace(/[^A-Za-z0-9]/g, ''); }); // the radio takes nothing else
+    const nickRow = row('pen', 'Мой ник', '', nick);
+    const findRow = row('search', 'Найти рацию по номеру', 'По радио, рядом и через другие рации', null, () => askNumber(app));
     const callRow = row('radio', 'Позывной', '1 Вт, но БЕЗ шифрования: прочитает любой. Пусто: обычный режим', call);
     const silent = switchBtn('Тихий режим', false, async (v) => { const r = await app.post('/api/stealth', { silent: v ? '1' : '0' }); if (!r.ok) { silent.set(!v); app.say(r.text); } });
     const pro = switchBtn('Инженерный режим', P.mode === 'pro', (v) => setPref('mode', v ? 'pro' : 'simple'));
@@ -1283,6 +1393,7 @@
     const tools = h('div');
     const tel = proTelemetry(app);
     const el = h('div', { class: 'stack' }, head,
+      h('div', { class: 'grp' }, nickRow, findRow),
       h('div', { class: 'grp' },
         sosRow,
         rangeRow,
@@ -1290,21 +1401,21 @@
         relayRow,
         hopsRow, daysRow, callRow),
       h('div', { class: 'grp' },
-        row('link', 'Подключение', app.tp.label, null, () => chooseTransport(app)),
-        row('lock', 'Подружить заново', 'Если сменили вторую рацию', null, async () => { const r = await app.post('/api/pair', { mode: 'prox' }); app.toast(r.ok ? 'Нажмите «Подружить» на второй рации' : human(r.text)); }),
+        appRow,
+        row('lock', 'Связать заново', 'Если сменили вторую рацию', null, async () => { const r = await app.post('/api/pair', { mode: 'prox' }); app.toast(r.ok ? 'Нажмите «Связать» на второй рации' : human(r.text)); }),
         row('shield', 'Заблокировать рацию', 'Стереть переписку из браузера и спросить PIN', null, async () => { const r = await app.post('/api/lock', {}); if (!r.ok) app.say(r.text); }),
         row('bat', 'Сменить батарейки', 'Покажем, сколько секунд держится память', null, () => { st.swap = Date.now(); if (!app.wide()) { st.tab = 'chats'; st.pane = null; } app.repaint(); })),
       h('div', { class: 'grp' },
         row('bell', 'Тихий режим', 'Без писка и лампочек, только вибрация', silent),
         row('moon', 'Тема', 'Ночная не слепит и не видна издалека', null),
         h('div', { class: 'row seg-row' }, theme),
-        row('chip', 'Инженерный режим', 'Цифры радиоканала, стенд, криптосейф', pro)),
+        row('chip', 'Инженерный режим', 'Цифры радиоканала, расчёты, криптосейф', pro)),
       tools, tel.el);
     let tsig = '';
     return {
       el,
       update(s0) {
-        txt(hname, 'Рация #' + s0.node + ' · 433.175 МГц');
+        txt(hname, 'Рация ' + (s0.name || '') + ' · 433.175 МГц');
         txt(hsub, s0.bat_present ? 'Батарея ' + s0.bat_pct + '% · хватит примерно на ' + Math.max(1, Math.round(s0.bat_pct * BAT_HOURS)) + ' ч' : 'Питание от провода');
         sosRow.sub(s0.sos ? 'Маяк включён · отправлено ' + (s0.sos_sent || 0) + ' (открытый, без подтверждения)' : 'Открытый маяк всем рациям рядом, работает без спаривания');
         rangeRow.sub(rangeStateText(s0));
@@ -1312,8 +1423,12 @@
         const busy = s0.range_state === 'asking' || s0.range_state === 'checking';
         rangeSeg.querySelectorAll('button').forEach((b) => { b.disabled = busy; });
         relayRow.hidden = hopsRow.hidden = typeof s0.relay !== 'boolean'; // an older radio module
+        for (const el of [nickRow, findRow]) cls(el, 'hidden', !knowsNicks(s0));
+        nickRow.sub(s0.no ? 'До 16 английских букв и цифр. Видят собеседник и те, кто ищет рацию ' + numberText(s0.no) + '. Пусто: вас не найти' : 'До 16 английских букв и цифр. Видит собеседник');
         daysRow.hidden = callRow.hidden = !s0.key_days; // an older radio
-        for (const [el, v] of [[hops, s0.hop_limit], [days, s0.key_days], [call, s0.callsign]]) if (document.activeElement !== el) el.value = v;
+        cls(appRow, 'hidden', !appFits(s0));
+        if (appFits(s0)) appRow.sub('С карты памяти рации, без интернета · ' + appSize(s0));
+        for (const [el, v] of [[hops, s0.hop_limit], [days, s0.key_days], [call, s0.callsign], [nick, s0.nick || '']]) if (document.activeElement !== el) el.value = v;
         relay.set(s0.relay);
         relayRow.sub(relayText(s0));
         if (typeof s0.silent === 'boolean') silent.set(s0.silent);
@@ -1326,24 +1441,21 @@
   }
 
   // ================= PRO views =================
-  const sfOf = (s0) => s0.sf || (s0.range === 'far' ? 9 : 7);
+  const sfOf = (s0) => (s0.range === 'far' ? 9 : 7);
 
   function proStatus(app, s0) {
     if (app.st.err) return ['bad', 'offline · ' + app.st.err];
     if (!s0.e2ee) return ['warn', (s0.pair === 4 ? 'ждём вторую рацию (pair=4)' : 'no session') + ' · ' + s0.vault];
     const [lk, lt] = linkStatus(s0);
-    const r = s0.ratchet;
-    const parts = [s0.ant === false ? 'MTS-202 off' : lt];
+    const parts = [lt];
     if (Number.isFinite(s0.rssi)) parts.push(minus(fmt(s0.rssi, 0, 'dBm')));
     if (Number.isFinite(s0.snr)) parts.push('SNR ' + (s0.snr > 0 ? '+' : '') + minus(fmt(s0.snr, 1, 'dB')));
     parts.push('SF' + sfOf(s0) + ' (' + (s0.range || 'near') + (s0.range_state && s0.range_state !== 'ok' ? ':' + s0.range_state : '') + ')');
-    parts.push('AES-256-CCM' + (r && Number.isFinite(r.tx) ? ' #' + r.tx : ''));
-    return [s0.ant === false ? 'warn' : lk, parts.join(' · ')];
+    parts.push('AES-256-CCM');
+    return [lk, parts.join(' · ')];
   }
   function proTag(it, s0) {
-    const text = it.m ? it.m.text : it.o.text;
-    const ms = it.m ? it.m.rtt || it.m.toa : 0;
-    return 'SF' + sfOf(s0) + (ms ? ' · ' + ms + 'ms' : '') + ' · ' + codec.utf8Len(text) + 'B';
+    return 'SF' + sfOf(s0) + ' · ' + codec.utf8Len((it.m || it.o).text) + 'B';
   }
   function proKeyLine(sas) { return P.mode === 'pro' ? h('p', { class: 'mono dim', text: 'X25519 + HKDF-SHA256 · Zero-TOFU SAS ' + sas }) : null; }
   function proPairExtras(app, start) {
@@ -1351,16 +1463,14 @@
   }
   function passport(app, it) {
     const s0 = app.st.s, m = it.m, text = m ? m.text : it.o.text;
-    const bytes = codec.utf8Len(text), r = s0.ratchet, sf = sfOf(s0);
+    const bytes = codec.utf8Len(text), sf = sfOf(s0);
     const stages = ['Draft', 'UTF-8', 'AES-256-CCM', 'UART 0xA5', '433.175 МГц', 'ACK'];
-    const done = !m ? 1 : m.st === 'rx' || m.st === 'tx_ack' ? 6 : m.st === 'tx_fail' ? 5 : m.q === 'ant' ? 4 : 5;
-    const k = kv([['id', 'Кадр'], ['utf8', 'Текст до сжатия (UTF-8)'], ['toa', 'ToA без сжатия (SF' + sf + ', 125 кГц)'], ['rtt', 'RTT'], ['ack', 'RSSI / SNR'], ['hk', 'Ratchet (стенд)']]);
-    k.set('id', m ? '#' + m.id + ' · ' + m.st + (m.att ? ' · попыток ' + m.att : '') : 'очередь outbox');
+    const done = !m ? 1 : m.st === 'rx' || m.st === 'tx_ack' ? 6 : 5;
+    const k = kv([['id', 'Кадр'], ['utf8', 'Текст до сжатия (UTF-8)'], ['toa', 'ToA без сжатия (SF' + sf + ', 125 кГц)'], ['ack', 'RSSI / SNR последнего кадра']]);
+    k.set('id', m ? '#' + m.id + ' · ' + m.st : 'очередь outbox');
     k.set('utf8', bytes + ' Б + ' + lab.E2EE_OVERHEAD + ' Б AEAD');
-    k.set('toa', (m && m.toa ? m.toa : Math.round(lab.toaMs(bytes + lab.E2EE_OVERHEAD, sf))) + ' мс');
-    k.set('rtt', m && m.rtt ? m.rtt + ' мс' : 'не передаётся прошивкой');
-    k.set('ack', m && m.rssi ? m.rssi + ' dBm / ' + m.snr + ' dB' : Number.isFinite(s0.rssi) ? s0.rssi + ' dBm / ' + fmt(s0.snr, 1, 'dB') : '—');
-    k.set('hk', r ? 'epoch ' + r.epoch + ' · tx ' + r.tx + ' · rx ' + r.rx + ' (симулятор)' : 'не передаётся в /api/state');
+    k.set('toa', Math.round(lab.toaMs(bytes + lab.E2EE_OVERHEAD, sf)) + ' мс');
+    k.set('ack', Number.isFinite(s0.rssi) ? s0.rssi + ' dBm / ' + fmt(s0.snr, 1, 'dB') : '—');
     app.sheet('Паспорт радиопакета', h('div', { class: 'stack' },
       h('ol', { class: 'stages' }, stages.map((t, i) => h('li', { class: i < done ? (m && m.st === 'tx_fail' && i === done - 1 ? 'bad' : 'on') : '' }, t))),
       k, h('p', { class: 'dim', text: 'Рация сжимает текст перед шифрованием: русская буква занимает 1 байт, знакомое слово 2. Настоящее время в эфире меньше расчётного (Semtech AN1200.13).' })));
@@ -1389,19 +1499,18 @@
     };
   }
   function proTelemetry(app) {
-    const k = kv([['node', 'Узел'], ['vault', 'Vault'], ['e2ee', 'E2EE'], ['rx', 'last_rx_s'], ['pod', 'Radio Pod'], ['mtu', 'MTU'], ['ant', 'MTS-202'], ['rng', 'Дальность'], ['sos', 'Маяк SOS'], ['rssi', 'RSSI'], ['snr', 'SNR'], ['bat', 'Батарея'], ['tamper', 'Кокон']]);
+    const k = kv([['node', 'Узел'], ['vault', 'Vault'], ['e2ee', 'E2EE'], ['rx', 'last_rx_s'], ['pod', 'Radio Pod'], ['mtu', 'MTU'], ['rng', 'Дальность'], ['sos', 'Маяк SOS'], ['rssi', 'RSSI'], ['snr', 'SNR'], ['bat', 'Батарея'], ['tamper', 'Кокон']]);
     const el = h('div', { class: 'card pro-only' }, h('h3', { text: 'Паспорт радиоканала' }), k);
     return {
       el,
       update(s0) {
         if (P.mode !== 'pro') return;
-        k.set('node', '#' + s0.node + ' ⇄ #' + s0.peer + ' · 433.175 МГц');
+        k.set('node', (s0.name || '—') + ' · 433.175 МГц');
         k.set('vault', s0.vault);
         k.set('e2ee', s0.e2ee ? 'AES-256-CCM' + (s0.peer_fp ? ' · ' + s0.peer_fp : '') : 'нет (pair=' + (s0.pair || 0) + ')');
         k.set('rx', s0.last_rx_s === null || s0.last_rx_s === undefined ? 'null (ещё не слышали)' : s0.last_rx_s + ' с');
         k.set('pod', s0.pod);
         k.set('mtu', s0.mtu + ' Б');
-        k.set('ant', s0.ant === undefined ? 'не передаётся' : s0.ant ? 'вкл' : 'выкл');
         k.set('rng', (s0.range || 'near') + ' (SF' + sfOf(s0) + ') · ' + (s0.range_state || 'ok'));
         k.set('sos', s0.sos ? 'активен · отправлено ' + (s0.sos_sent || 0) : 'выкл');
         k.set('rssi', fmt(s0.rssi, 0, 'dBm'));
@@ -1414,7 +1523,7 @@
   function proTools(app) {
     if (P.mode !== 'pro') return null;
     return h('div', { class: 'grp' },
-      row('lab', 'Радиолаборатория 433.175 МГц', SIM ? 'Стенд, спектр симулятора, расчёт SX1268' : 'Расчёт бюджета линии SX1268 и автостенд', null, () => app.panel('tool:lab')),
+      row('lab', 'Радиолаборатория 433.175 МГц', 'Расчёт бюджета линии SX1268', null, () => app.panel('tool:lab')),
       row('shield', 'Криптосейф и ZEROIZE', 'Кокон, QR сверки, экстренное стирание ключей', null, () => app.panel('tool:safe')),
       row('map', 'Схема ориентиров, Френель и пеленг', 'UTM, расчёт FSPL 433.175 МГц, ручной пеленг', null, () => app.panel('tool:map')),
       row('chip', 'Аппаратный узел', 'Батарея 1S2P 18650, тест вибросигнала', null, () => app.panel('tool:hw')));
@@ -1437,7 +1546,7 @@
       const tool = h('div', { class: 'chips' },
         h('button', { class: 'chip', 'aria-label': 'Приблизить', onclick: () => m.zoomBy(1.6) }, icon('plus')),
         h('button', { class: 'chip', 'aria-label': 'Отдалить', onclick: () => m.zoomBy(0.625) }, icon('minus')),
-        canGeo() ? h('button', { class: 'chip', onclick: () => { const p = myPos(st); if (p) m.center(p, 20000); else app.toast('Нет GPS'); } }, 'Я') : null,
+        canGeo() ? h('button', { class: 'chip', onclick: () => { const p = myPos(); if (p) m.center(p, 20000); else app.toast('Нет GPS'); } }, 'Я') : null,
         h('button', { class: 'chip', onclick: () => { const p = app.peerGeo(); if (p) m.center(p, 20000); else app.toast('Нет @GEO'); } }, 'Собеседник'),
         h('button', { class: 'chip', onclick: () => m.center({ lat: 43.54, lon: 40.08 }, 1400) }, 'Район'),
         h('button', { class: 'chip', onclick: () => file.click() }, icon('upload'), '.gpx'), file);
@@ -1451,10 +1560,10 @@
         el,
         shown() { if (canGeo()) watchPos(); requestAnimationFrame(() => m.draw()); },
         update() {
-          const me = myPos(st), peer = app.peerGeo();
+          const me = myPos(), peer = app.peerGeo();
           m.set({ me, peer, sos: st.sosTarget, trail: st.trail, marks, tracks: st.tracks });
           if (!centered && (me || peer)) { centered = true; m.center(peer || me, 9000); }
-          if (me) showPos(me, me.sim ? 'я (симулятор)' : 'я');
+          if (me) showPos(me, 'я');
           else if (!canSecure() && !read.textContent) txt(read, INSECURE_NOTE);
           const km = me && peer ? MAP.dist(me, peer) / 1000 : null;
           fk.set('d', km === null ? 'нужны 2 точки' : km.toFixed(2) + ' км');
@@ -1465,31 +1574,9 @@
       };
     },
 
-    lab(app) {
-      const st = app.st;
-      const count = h('input', { type: 'number', min: 1, max: 1000, value: 100, inputmode: 'numeric' });
-      const bytes = h('input', { type: 'number', min: 1, max: 200, value: 32, inputmode: 'numeric' });
+    lab() {
       let sf = 7;
       const sfSeg = seg([[7, 'SF7 (near)'], [9, 'SF9 (far)']], sf, (v) => { sf = v; budgetUpd(); }, 'Spreading factor');
-      const err = h('div');
-      const prog = h('span', { class: 'chip' });
-      const k = kpis([['pdr', 'PDR'], ['med', 'MEDIAN RTT'], ['p95', 'P95 RTT'], ['duty', 'DUTY CYCLE']]);
-      const rtt = h('canvas', { class: 'cv-chart', 'aria-label': 'График RTT' });
-      const sig = h('canvas', { class: 'cv-chart', 'aria-label': 'График RSSI и SNR' });
-      const start = h('button', { class: 'primary', onclick: async () => {
-        const r = await app.post('/api/bench', { count: count.value, bytes: bytes.value, sf });
-        put(err);
-        if (r.code === 501) err.append(empty('lab', 'Автостенд не включён в прошивку', 'Узел ответил 501 на /api/bench. Функция работает на стенде (?sim=1).'));
-        else if (!r.ok) err.append(empty('warn', 'Стенд не запущен', r.text));
-      } }, 'Запустить пакетный тест');
-      const csv = h('button', { class: 'chip', onclick: () => {
-        const b = st.s && st.s.bench;
-        if (!b || !b.rows.length) { app.toast('Сначала запустите тест'); return; }
-        const blob = new Blob([lab.benchCsv(b.rows, 'node #' + st.s.node + ', SF' + b.sf + ', ' + b.bytes + ' B, ' + new Date().toISOString())], { type: 'text/csv' });
-        const a = h('a', { href: URL.createObjectURL(blob), download: 'cl433_bench_SF' + b.sf + '.csv' });
-        document.body.append(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      } }, icon('download'), 'CSV');
       const num = (v, min, max, step) => h('input', { type: 'number', value: v, min, max, step: step || 1, inputmode: 'decimal' });
       const bi = { txDbm: num(10, -9, 22), gtx: num(2.15, -5, 12, 0.05), grx: num(2.15, -5, 12, 0.05), loss: num(1, 0, 10, 0.5), fade: num(10, 0, 30), km: num(5, 0.1, 100, 0.1) };
       const bk = kpis([['sens', 'ЧУВСТВ.'], ['eirp', 'EIRP'], ['rx', 'RX НА ДИСТ.'], ['margin', 'ЗАПАС'], ['range', 'МАКС. ДАЛЬН.'], ['toa', 'TOA 32 Б']]);
@@ -1504,27 +1591,9 @@
       const f = (l, i) => h('label', { class: 'field' }, h('span', { text: l }), i);
       const el = h('div', { class: 'stack cols' },
         h('div', { class: 'card' }, h('h3', { text: 'Расчёт бюджета линии SX1268 · 433.175 МГц (модель)' }),
-          h('div', { class: 'cols2' }, f('Tx, дБм', bi.txDbm), f('Дистанция, км', bi.km), f('Ант. Tx, дБи', bi.gtx), f('Ант. Rx, дБи', bi.grx), f('Потери, дБ', bi.loss), f('Запас на замирания, дБ', bi.fade)), sfSeg, bk),
-        h('div', { class: 'card' }, h('h3', null, (SIM ? 'Автостенд (симулятор) ' : 'Автостенд /api/bench '), prog),
-          h('div', { class: 'cols2' }, f('Пакетов', count), f('Payload, Б', bytes)), start, err, k,
-          h('h3', { text: 'RTT, мс' }), rtt, h('h3', { text: 'RSSI, дБм · SNR, дБ' }), sig, h('div', { class: 'chips' }, csv)));
+          h('div', { class: 'cols2' }, f('Tx, дБм', bi.txDbm), f('Дистанция, км', bi.km), f('Ант. Tx, дБи', bi.gtx), f('Ант. Rx, дБи', bi.grx), f('Потери, дБ', bi.loss), f('Запас на замирания, дБ', bi.fade)), sfSeg, bk));
       budgetUpd();
-      return {
-        el,
-        update(s0) {
-          const b = s0.bench;
-          start.disabled = !!(b && b.running);
-          txt(prog, b ? (b.running ? 'идёт ' : 'готово ') + b.rows.length + '/' + b.total + ' · SF' + b.sf : 'не запускался');
-          const rows = b ? b.rows : [];
-          const sx = lab.benchStats(rows, b ? b.elapsed : 0);
-          k.set('pdr', rows.length ? sx.pdr.toFixed(1) + '%' : '—');
-          k.set('med', rows.length ? Math.round(sx.median) + ' мс' : '—');
-          k.set('p95', rows.length ? Math.round(sx.p95) + ' мс' : '—');
-          k.set('duty', rows.length ? sx.duty.toFixed(1) + '%' : '—');
-          lab.lineChart(rtt, [{ values: rows.map((r) => r[2]), color: '--radio' }], { n: b ? b.total : 2 });
-          lab.lineChart(sig, [{ values: rows.map((r) => r[3]), color: '--ok' }, { values: rows.map((r) => r[4]), color: '--warn' }], { n: b ? b.total : 2, min: -140, max: 20 });
-        },
-      };
+      return { el, update() {} };
     },
 
     safe(app) {
@@ -1565,7 +1634,7 @@
         el,
         update(s0) {
           txt(tStat, 'Статус кокона: ' + (s0.tamper || '—'));
-          const q = s0.waiting_sas ? 'CL433 SAS ' + s0.sas + ' #' + s0.node : '';
+          const q = s0.waiting_sas ? 'CL433 SAS ' + s0.sas + ' ' + (s0.name || '') : '';
           if (q !== qrSig) {
             qrSig = q;
             if (!q) put(qrBox, h('p', { class: 'dim', text: 'QR-код появится во время сверки 6 цифр SAS.' }));
@@ -1584,13 +1653,11 @@
     hw(app) {
       const curve = s('svg', { class: 'graph', viewBox: '0 0 320 150', role: 'img', 'aria-label': 'Типовая кривая разряда 1S2P 18650' });
       const X = (pct) => 30 + (100 - pct) * 2.8, Y = (mv) => 130 - ((Math.min(4200, Math.max(3000, mv)) - 3000) / 1200) * 116;
-      const frames = h('pre', { class: 'log' });
       const el = h('div', { class: 'stack cols' },
         h('div', { class: 'card' }, h('h3', { text: '1S2P 18650 · типовая кривая разряда (модель)' }), curve,
           h('button', { class: 'chip', onclick: () => { app.st.swap = Date.now(); app.repaint(); } }, icon('bat'), 'Таймер замены батареи (~20 с)')),
         h('div', { class: 'card' }, h('h3', { text: 'Проверка вибро и звука узла' }),
-          h('button', { class: 'chip', onclick: async () => { if (navigator.vibrate) navigator.vibrate(pair.morsePattern('1027')); app.say((await app.post('/api/haptic_test', {})).text); } }, icon('bell'), 'Тест виброотклика рации')),
-        SIM ? h('div', { class: 'card' }, h('h3', { text: 'Кадры UART 0xA5 (только симулятор)' }), frames) : null);
+          h('button', { class: 'chip', onclick: async () => { if (navigator.vibrate) navigator.vibrate(pair.morsePattern('1027')); app.say((await app.post('/api/haptic_test', {})).text); } }, icon('bell'), 'Тест виброотклика рации')));
       let ssig = '';
       return {
         el,
@@ -1605,7 +1672,6 @@
               s('text', { x: 170, y: 146, 'text-anchor': 'middle', class: 'sm' }, 'израсходовано →'),
               s('polyline', { points: pts, class: 'e on' }), cur);
           }
-          if (SIM) txt(frames, s0.frames && s0.frames.length ? s0.frames.slice().reverse().join('\n') : 'Кадров пока нет');
         },
       };
     },
@@ -1621,64 +1687,9 @@
     hw: { title: 'Аппаратный узел', make: PRO.hw },
   };
 
-  // ================= test bench (two simulated radios) & boot =================
-  const air = SIM ? new T.SimAir() : null;
-  if (air) globalThis.__clAir = air;
-  let split = false, activeNode = 1, airTimer = 0;
-  const canSplit = () => innerWidth >= 900;
-
-  function simPop(app) {
-    let close;
-    const tg = (ic, label, get, set) => { const sw = switchBtn(label, get(), (v) => { set(v); app.repaint(); }); return row(ic, label, null, sw); };
-    close = app.sheet('Стенд: две рации', h('div', { class: 'stack' },
-      split ? null : seg([[1, 'Рация #1'], [2, 'Рация #2']], activeNode, (v) => { activeNode = v; close(); mount(); }, 'Активная рация'),
-      h('div', { class: 'grp' },
-        canSplit() ? row('flask', split ? 'Одна рация на экране' : 'Две рации рядом', 'Два телефона и эфир 433.175 МГц между ними', null, () => { split = !split; close(); mount(); }) : null,
-        tg('radio', 'Антенна #1 включена', () => air.nodes[1].ant, (v) => air.setAnt(1, v)),
-        tg('radio', 'Антенна #2 включена', () => air.nodes[2].ant, (v) => air.setAnt(2, v)),
-        tg('warn', 'За горой · слабый сигнал', () => air.far, (v) => air.setFar(v)),
-        row('retry', 'Перезагрузить #1', 'Рация спросит PIN-код', null, () => { air.reboot(1); app.toast('Рация #1 перезагружена'); }),
-        row('retry', 'Перезагрузить #2', 'Рация спросит PIN-код', null, () => { air.reboot(2); app.toast('Рация #2 перезагружена'); }))));
-  }
-  function airStrip() {
-    const tg = (label, get, set) => {
-      const b = h('button', { class: 'tg', onclick: () => { set(!get()); sync(); } }, h('i'), label);
-      b.sync = () => b.setAttribute('aria-pressed', String(!!get()));
-      return b;
-    };
-    const t = [tg('Антенна #1', () => air.nodes[1].ant, (v) => air.setAnt(1, v)), tg('Антенна #2', () => air.nodes[2].ant, (v) => air.setAnt(2, v)), tg('За горой', () => air.far, (v) => air.setFar(v))];
-    const wave = h('div', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
-    const rs = h('span', { class: 'mono' });
-    function sync() {
-      t.forEach((b) => b.sync());
-      const a = air.state(1), b = air.state(2);
-      cls(wave, 'on', a.msgs.concat(b.msgs).some((m) => m.st === 'tx_wait'));
-      txt(rs, Number.isFinite(a.rssi) ? minus(a.rssi) + ' dBm' : '—');
-    }
-    const el = h('div', { class: 'air', role: 'toolbar', 'aria-label': 'Эфир между рациями' },
-      h('b', { text: '433.175 МГц' }), h('span', { class: 'dim', text: 'эфир' }), wave, rs, t,
-      h('button', { class: 'tg', onclick: () => { split = false; mount(); } }, 'Одна рация'));
-    sync();
-    airTimer = setInterval(sync, 300);
-    return el;
-  }
-
-  const stage = h('div', { id: 'stage' });
-  function mount(customTp) {
-    apps.splice(0).forEach((a) => a.destroy());
-    clearInterval(airTimer);
-    if (split && !canSplit()) split = false;
-    stage.className = split ? 'split' : '';
-    put(stage);
-    const shell = (tp) => h('div', { class: split ? 'phone' : 'shell' }, createApp(tp, { split }).root);
-    if (air && split) put(stage, shell(new T.DualNodeSimTransport(air, 1)), airStrip(), shell(new T.DualNodeSimTransport(air, 2)));
-    else stage.append(shell(air ? new T.DualNodeSimTransport(air, activeNode) : customTp || new T.HttpApTransport()));
-  }
-  addEventListener('resize', () => { if (split && !canSplit()) mount(); });
   document.documentElement.dataset.mode = P.mode;
   document.documentElement.dataset.theme = P.theme;
-  document.body.append(stage);
-  mount();
+  document.body.append(h('div', { id: 'stage' }, createApp(new CL.Radio()).root));
   if (canSecure() && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   CL.apps = apps;
 })(globalThis.CL = globalThis.CL || {});

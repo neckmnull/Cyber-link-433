@@ -119,7 +119,7 @@ cyber-link 433 не должен конкурировать только чис�
 | Android/iOS | Нет | P1 |
 | Groups | Только UI-концепция | Не реализовано |
 | OTA | Не реализовано | P1 |
-| CI/build | ESP-IDF CMake/manifest и baseline CI; подтверждение firmware build, CI и hardware pending, см. PHASE0_BASELINE.md | P0 |
+| CI/build | ESP-IDF CMake/manifest и baseline CI; подтверждение firmware build, CI и hardware pending | P0 |
 
 ### 2.2. Текущие критичные ограничения
 
@@ -342,9 +342,8 @@ Frontend не должен подключаться напрямую к внут
 - [x] Убрать ключи, пароли и секреты из отслеживаемых исходников (история требует отдельной очистки).
 - [x] Составить inventory функций `implemented / partial / planned / unverified` (PROJECT_STATUS.md).
 - [x] Создать baseline firmware (три профиля добавлены; локально ESP-IDF не установлен).
-- [x] Зафиксировать текущие API и форматы ответов (PHASE0_BASELINE.md, legacy API).
+- [x] Зафиксировать текущие API и форматы ответов.
 
-Состояние реализации и проверки: [`PHASE0_BASELINE.md`](PHASE0_BASELINE.md).
 CI workflow добавлен, но его успешный удалённый запуск и hardware smoke-test пока
 не подтверждены. Предварительный compile target не закрывает выбор аппаратной платформы.
 
@@ -1426,7 +1425,6 @@ flowchart TB
 ### Файлы прототипа
 
 - `firmware/src/main.cpp` — native ESP-IDF entry point; legacy-сервисы в соседних модулях.
-- `frontend/mockups/index.html` — текущий UI-макет.
 
 ### Примечание по актуальности
 

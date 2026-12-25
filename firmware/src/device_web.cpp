@@ -1,15 +1,23 @@
 #include "device_web.h"
 #include "radio_events.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
+#include <memory>
+#include <new>
 #include <string>
 
+#include "app_file.h"
+#include "card.h"
 #include "device_web_assets.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "security_core.h"
 
 namespace device_web {
@@ -118,6 +126,7 @@ esp_err_t send_reply(httpd_req_t* req, int code, const std::string& body,
     case 202: status = "202 Accepted"; break;
     case 400: status = "400 Bad Request"; break;
     case 403: status = "403 Forbidden"; break;
+    case 404: status = "404 Not Found"; break;
     case 409: status = "409 Conflict"; break;
     case 413: status = "413 Content Too Large"; break;
     case 415: status = "415 Unsupported Media Type"; break;
@@ -159,14 +168,6 @@ bool read_post_form(httpd_req_t* req, FormMap& fields) {
     return true;
 }
 
-// For everything except entering or creating the PIN.
-bool read_owner_form(httpd_req_t* req, FormMap& fields) {
-    if (!read_post_form(req, fields)) return false;
-    if (authorized(req)) return true;
-    send_reply(req, 403, "Сначала разблокируйте PIN");
-    return false;
-}
-
 // Static companion assets are pre-gzipped by tools/pack_companion_pwa.py into device_web_assets.h.
 esp_err_t handle_asset(httpd_req_t* req) {
     const auto* a = static_cast<const device_web_assets::Asset*>(req->user_ctx);
@@ -178,196 +179,164 @@ esp_err_t handle_asset(httpd_req_t* req) {
 }
 
 esp_err_t handle_state(httpd_req_t* req) {
-    if (!cb.get_state_json) return send_reply(req, 503, "{}");
     return send_reply(req, 200, cb.get_state_json(authorized(req)), "application/json; charset=utf-8");
 }
 
-esp_err_t handle_send(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    std::string msg;
-    const auto it = f.find("msg");
-    if (it != f.end()) msg = it->second;
-    std::string reply;
-    const bool ok = cb.on_send && cb.on_send(msg, reply);
-    return send_reply(req, ok ? 202 : 409, reply.empty() ? (ok ? "Передано" : "Ошибка отправки") : reply);
-}
-
-esp_err_t handle_sos(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (f["active"] != "0" && f["active"] != "1") return send_reply(req, 400, "Укажите active=0 или 1");
-    if (!chat::Beacon::valid(f["msg"])) return send_reply(req, 400, "SOS: до 96 байт UTF-8 без управляющих знаков");
-    std::string reply;
-    const bool ok = cb.on_sos && cb.on_sos(f["active"] == "1", f["msg"], reply);
-    return send_reply(req, ok ? 200 : 409, reply);
-}
-
-esp_err_t handle_pair(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    std::string reply;
-    if (f["mode"] == "resume") {
-        const bool started = cb.on_resume && cb.on_resume(reply);
-        return send_reply(req, started ? 200 : 409, reply);
-    }
-    const bool via_radio = f["mode"] == "radio";
-    const bool ok = cb.on_pair && cb.on_pair(via_radio, reply);
-    return send_reply(req, ok ? 200 : 409, reply.empty() ? (ok ? "Спаривание запущено" : "Ошибка") : reply);
-}
-
-esp_err_t handle_sas(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    const bool confirm = (f.count("ok") && f["ok"] == "1");
-    std::string reply;
-    const bool ok = cb.on_sas && cb.on_sas(confirm, reply);
-    return send_reply(req, ok ? 200 : 409, reply.empty() ? (ok ? "OK" : "Ошибка") : reply);
-}
-
-std::string field(FormMap& f, const char* key) {
-    const auto it = f.find(key);
-    return it == f.end() ? std::string() : it->second;
-}
-
-unsigned field_uint(FormMap& f, const char* key, unsigned lo, unsigned hi, unsigned dflt) {
-    const std::string v = field(f, key);
+unsigned number(FormMap& f, const char* key, unsigned lo, unsigned hi, unsigned dflt) {
+    const std::string& v = f[key];
     if (v.empty() || v.size() > 9 || v.find_first_not_of("0123456789") != std::string::npos) return dflt;
-    const unsigned n = static_cast<unsigned>(std::stoul(v));
-    return n < lo ? lo : (n > hi ? hi : n);
+    return std::clamp(static_cast<unsigned>(std::stoul(v)), lo, hi);
 }
 
-void take_clock(FormMap& f) {
-    const unsigned minutes = field_uint(f, "min", 0, 99999999, 0);
-    if (cb.on_clock && minutes > 29000000U) cb.on_clock(minutes); // 2025
-}
-
-esp_err_t handle_pin(httpd_req_t* req) {
+// The PIN opens the radio, two new ones make it ready. Both open the session of this phone.
+esp_err_t handle_codes(httpd_req_t* req) {
+    const bool fresh = req->user_ctx != nullptr;
     FormMap f;
     if (!read_post_form(req, f)) return ESP_OK;
-    const std::string pin = f.count("pin") ? f["pin"] : std::string();
     std::string reply;
     prepare_session();
-    const bool ok = cb.on_pin && cb.on_pin(pin, reply);
-    if (ok) {
-        send_session(req);
-        take_clock(f);
-    }
-    return send_reply(req, ok ? 200 : 403, reply.empty() ? (ok ? "Открыто" : "Неверный PIN") : reply);
+    if (!(fresh ? cb.on_provision(f["pin1"], f["pin2"], reply) : cb.on_pin(f["pin"], reply))) return send_reply(req, fresh ? 400 : 403, reply);
+    send_session(req);
+    const unsigned minutes = number(f, "min", 0, 99999999, 0);
+    if (minutes > 29000000U) cb.on_clock(minutes); // 2025
+    return send_reply(req, 200, reply);
 }
 
-esp_err_t handle_provision(httpd_req_t* req) {
-    FormMap f;
-    if (!read_post_form(req, f)) return ESP_OK;
-    const std::string pin1 = f.count("pin1") ? f["pin1"] : std::string();
-    const std::string pin2 = f.count("pin2") ? f["pin2"] : std::string();
-    std::string reply;
-    prepare_session();
-    const bool ok = cb.on_provision && cb.on_provision(pin1, pin2, reply);
-    if (ok) {
-        send_session(req);
-        take_clock(f);
-    }
-    return send_reply(req, ok ? 200 : 400, reply.empty() ? (ok ? "Хранилище создано" : "Ошибка PIN") : reply);
+// ---------------------------------------------------------------- what the owner of the session may ask for
+int done(bool ok, int good = 200, int bad = 409) { return ok ? good : bad; }
+
+int do_sos(FormMap& f, std::string& reply) {
+    if (f["active"] != "0" && f["active"] != "1") return reply = "Укажите active=0 или 1", 400;
+    if (!chat::Beacon::valid(f["msg"])) return reply = "SOS: до 96 байт UTF-8 без управляющих знаков", 400;
+    return done(cb.on_sos(f["active"] == "1", f["msg"], reply));
 }
 
-esp_err_t not_supported(httpd_req_t* req) {
-    return send_reply(req, 501, "Прошивка этого узла не поддерживает действие");
-}
-
-esp_err_t handle_radio(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
+int do_radio(FormMap& f, std::string& reply) {
     // Older clients send `profile` on their own, for example with SOS. Changing the range of one
     // radio only would cut the link, so that stays unsupported.
-    const std::string range = field(f, "range"), relay = field(f, "relay");
-    std::string reply;
-    if (f.size() == 1 && cb.on_relay && (relay == "on" || relay == "off")) {
-        const bool ok = cb.on_relay(relay == "on", reply);
-        return send_reply(req, ok ? 200 : 409, reply);
+    if (f.size() == 1) {
+        if (f.count("hops")) return done(cb.on_hops(number(f, "hops", 0, 99, 0), reply));
+        if (f.count("key_days")) return done(cb.on_key_days(number(f, "key_days", 0, 99, 0), reply));
+        if (f.count("nick")) return done(cb.on_nick(f["nick"], reply));
+        if (f.count("callsign")) return done(cb.on_callsign(f["callsign"], reply));
+        if (f.count("relay") && (f["relay"] == "on" || f["relay"] == "off")) return done(cb.on_relay(f["relay"] == "on", reply));
     }
-    if (f.size() == 1 && cb.on_hops && f.count("hops")) {
-        const bool ok = cb.on_hops(field_uint(f, "hops", 0, 99, 0), reply);
-        return send_reply(req, ok ? 200 : 409, reply);
+    if (f.count("profile") || (f["range"] != "near" && f["range"] != "far")) return reply = "Прошивка этого узла не поддерживает действие", 501;
+    return done(cb.on_range(f["range"] == "far", reply));
+}
+
+int do_group(FormMap& f, std::string& reply) {
+    if (f["do"] == "send") return reply = "Для сообщений есть /api/send", 400; // the only door for texts
+    return done(cb.on_group(f["do"], f["name"], f["me"], reply));
+}
+
+int do_wifi(FormMap& f, std::string& reply) {
+    return done(f["off"] == "1" ? cb.on_wifi_off(reply) : cb.on_wifi(f["ssid"], f["pass"], number(f, "idle", 0, 240, 15), reply), 200, 400);
+}
+
+int do_zeroize(FormMap& f, std::string& reply) {
+    if (f["confirm"] != "ZEROIZE") return reply = "Нужно confirm=ZEROIZE", 400;
+    return done(cb.on_zeroize(reply), 202);
+}
+
+struct Action {
+    const char* uri;
+    int (*run)(FormMap& f, std::string& reply); // returns the HTTP status
+    bool json = false;
+};
+const Action actions[] = {
+    {"/api/sos", do_sos},
+    {"/api/send", [](FormMap& f, std::string& reply) {
+        return done(f.count("group") ? cb.on_group("send", f["msg"], "", reply) : cb.on_send(f["msg"], reply), 202);
+    }},
+    {"/api/pair", [](FormMap& f, std::string& reply) { return done(f["mode"] == "resume" ? cb.on_resume(reply) : cb.on_pair(f["mode"] == "radio", reply)); }},
+    {"/api/sas", [](FormMap& f, std::string& reply) { return done(cb.on_sas(f["ok"] == "1", reply)); }},
+    {"/api/radio", do_radio},
+    {"/api/stealth", [](FormMap& f, std::string& reply) { return done(cb.on_stealth(f["silent"] == "1", reply)); }},
+    {"/api/haptic_test", [](FormMap&, std::string& reply) { return done(cb.on_haptic_test(reply)); }},
+    {"/api/group", do_group},
+    {"/api/find", [](FormMap& f, std::string& reply) { return done(cb.on_find(f["do"], f["no"], reply)); }},
+    {"/api/history", [](FormMap& f, std::string& reply) { return done(cb.on_history(number(f, "before", 0, 999999999, 0), reply)); }, true},
+    {"/api/lock", [](FormMap&, std::string& reply) { return done(cb.on_lock(reply)); }},
+    {"/api/wifi", do_wifi},
+    {"/api/zeroize", do_zeroize},
+};
+
+esp_err_t handle_action(httpd_req_t* req) {
+    const auto& action = *static_cast<const Action*>(req->user_ctx);
+    FormMap f;
+    if (!read_post_form(req, f)) return ESP_OK;
+    if (!authorized(req)) return send_reply(req, 403, "Сначала разблокируйте PIN");
+    std::string reply;
+    const int code = action.run(f, reply);
+    return send_reply(req, code, reply, action.json && code == 200 ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
+}
+
+// ---------------------------------------------------------------- the Android app
+constexpr size_t app_block = 8192; // as in tools/pack_app.py
+std::atomic<uint32_t> app_on_card{0};
+std::atomic<bool> app_busy{false}, app_stop{false};
+
+bool send_all(httpd_req_t* req, const char* data, size_t size) {
+    while (size) {
+        const int n = httpd_send(req, data, size);
+        if (n <= 0) return false;
+        data += n;
+        size -= static_cast<size_t>(n);
     }
-    if (f.size() == 1 && cb.on_key_days && f.count("key_days")) {
-        const bool ok = cb.on_key_days(field_uint(f, "key_days", 0, 99, 0), reply);
-        return send_reply(req, ok ? 200 : 409, reply);
+    return true;
+}
+
+// The hash of the whole file is known only at the end, so the last block waits for it: a changed file never arrives whole.
+bool send_app(httpd_req_t* req) {
+    static constexpr uint8_t expected[32] = APP_FILE_HASH;
+    const std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[32 + app_block]());
+    const uint32_t size = card::app_open();
+    char head[256];
+    const int n = std::snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\n"
+                                "Content-Length: %u\r\nContent-Disposition: attachment; filename=\"cyber-link.apk\"\r\n"
+                                "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", static_cast<unsigned>(size));
+    if (!buf || size != APP_FILE_SIZE || !send_all(req, head, static_cast<size_t>(n))) return false;
+    for (uint32_t at = 0; at < size;) {
+        const size_t part = std::min<size_t>(app_block, size - at);
+        uint8_t hash[32];
+        if (app_stop || !card::app_read(buf.get() + 32, part)) return false;
+        security::sha256(buf.get(), 32 + part, hash);
+        std::memcpy(buf.get(), hash, sizeof(hash));
+        at += part;
+        if (at == size && !security::constant_time_eq(hash, expected, sizeof(hash))) return false;
+        if (!send_all(req, reinterpret_cast<const char*>(buf.get() + 32), part)) return false;
+        last_request = static_cast<uint32_t>(esp_timer_get_time() / 1000); // the Wi-Fi stays on
     }
-    if (f.size() == 1 && cb.on_callsign && f.count("callsign")) {
-        const bool ok = cb.on_callsign(field(f, "callsign"), reply);
-        return send_reply(req, ok ? 200 : 409, reply);
+    return true;
+}
+
+// It takes a minute or more, so the server itself goes on with the chat meanwhile.
+void app_task(void* arg) {
+    auto* req = static_cast<httpd_req_t*>(arg);
+    send_app(req);
+    card::app_close();
+    const httpd_handle_t handle = req->handle;
+    const int socket = httpd_req_to_sockfd(req);
+    httpd_req_async_handler_complete(req); // first: closing frees what it still needs
+    httpd_sess_trigger_close(handle, socket);
+    app_busy = false;
+    vTaskDelete(nullptr);
+}
+
+// Without the PIN: the app is no secret, and the phone has it before the owner enters anything.
+esp_err_t handle_app(httpd_req_t* req) {
+    if (!app_on_card) return send_reply(req, 404, "На карте памяти нет приложения для этой рации");
+    if (app_busy.exchange(true)) return send_reply(req, 503, "Приложение уже скачивают, подождите минуту");
+    app_stop = false;
+    httpd_req_t* copy = nullptr;
+    TaskHandle_t task = nullptr;
+    if (httpd_req_async_handler_begin(req, &copy) == ESP_OK) {
+        if (xTaskCreate(app_task, "app_file", 6144, copy, 3, &task) == pdPASS) return ESP_OK;
+        httpd_req_async_handler_complete(copy);
     }
-    if (f.count("profile") || !cb.on_range || (range != "near" && range != "far")) return not_supported(req);
-    const bool ok = cb.on_range(range == "far", reply);
-    return send_reply(req, ok ? 200 : 409, reply);
-}
-
-esp_err_t handle_stealth(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (!cb.on_stealth) return not_supported(req);
-    std::string reply;
-    const bool ok = cb.on_stealth(field(f, "silent") == "1", reply);
-    return send_reply(req, ok ? 200 : 409, reply.empty() ? (ok ? "OK" : "Ошибка") : reply);
-}
-
-esp_err_t handle_bench(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (!cb.on_bench) return not_supported(req);
-    std::string reply;
-    const bool ok = cb.on_bench(field_uint(f, "count", 1, 1000, 100), field_uint(f, "bytes", 1, 200, 32),
-                                field_uint(f, "sf", 7, 12, 9), reply);
-    return send_reply(req, ok ? 202 : 409, reply.empty() ? (ok ? "Стенд запущен" : "Ошибка") : reply);
-}
-
-esp_err_t handle_haptic_test(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (!cb.on_haptic_test) return not_supported(req);
-    std::string reply;
-    const bool ok = cb.on_haptic_test(reply);
-    return send_reply(req, ok ? 200 : 409, reply.empty() ? (ok ? "OK" : "Ошибка") : reply);
-}
-
-esp_err_t handle_wifi(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (!cb.on_wifi || !cb.on_wifi_off) return not_supported(req);
-    std::string reply;
-    const bool ok = field(f, "off") == "1"
-                        ? cb.on_wifi_off(reply)
-                        : cb.on_wifi(field(f, "ssid"), field(f, "pass"), field_uint(f, "idle", 0, 240, 15), reply);
-    return send_reply(req, ok ? 200 : 400, reply);
-}
-
-esp_err_t handle_history(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (!cb.on_history) return not_supported(req);
-    std::string reply;
-    if (!cb.on_history(field_uint(f, "before", 0, 999999999, 0), reply)) return send_reply(req, 409, reply);
-    return send_reply(req, 200, reply, "application/json; charset=utf-8");
-}
-
-esp_err_t handle_lock(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (!cb.on_lock) return not_supported(req);
-    std::string reply;
-    const bool ok = cb.on_lock(reply);
-    return send_reply(req, ok ? 200 : 409, reply);
-}
-
-esp_err_t handle_zeroize(httpd_req_t* req) {
-    FormMap f;
-    if (!read_owner_form(req, f)) return ESP_OK;
-    if (field(f, "confirm") != "ZEROIZE") return send_reply(req, 400, "Нужно confirm=ZEROIZE");
-    if (!cb.on_zeroize) return not_supported(req);
-    std::string reply;
-    const bool ok = cb.on_zeroize(reply);
-    return send_reply(req, ok ? 202 : 409, reply.empty() ? (ok ? "Ключи уничтожаются" : "Ошибка") : reply);
+    app_busy = false;
+    return send_reply(req, 503, "Рации не хватает памяти, попробуйте ещё раз");
 }
 
 } // namespace
@@ -377,7 +346,7 @@ esp_err_t start_server(const Callbacks& callbacks) {
     if (server) return ESP_OK;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 10240;
-    cfg.max_uri_handlers = 28;
+    cfg.max_uri_handlers = 32;
     cfg.lru_purge_enable = true;
     const esp_err_t err = httpd_start(&server, &cfg);
     if (err != ESP_OK) {
@@ -388,37 +357,32 @@ esp_err_t start_server(const Callbacks& callbacks) {
         const httpd_uri_t r{a.uri, HTTP_GET, handle_asset, const_cast<device_web_assets::Asset*>(&a)};
         httpd_register_uri_handler(server, &r);
     }
+    static char fresh[] = "two new codes";
     static const httpd_uri_t routes[] = {
         {"/api/state", HTTP_GET, handle_state, nullptr},
-        {"/api/sos", HTTP_POST, handle_sos, nullptr},
-        {"/api/send", HTTP_POST, handle_send, nullptr},
-        {"/api/pair", HTTP_POST, handle_pair, nullptr},
-        {"/api/sas", HTTP_POST, handle_sas, nullptr},
-        {"/api/pin", HTTP_POST, handle_pin, nullptr},
-        {"/api/provision", HTTP_POST, handle_provision, nullptr},
-        {"/api/radio", HTTP_POST, handle_radio, nullptr},
-        {"/api/stealth", HTTP_POST, handle_stealth, nullptr},
-        {"/api/bench", HTTP_POST, handle_bench, nullptr},
-        {"/api/haptic_test", HTTP_POST, handle_haptic_test, nullptr},
-        {"/api/history", HTTP_POST, handle_history, nullptr},
-        {"/api/lock", HTTP_POST, handle_lock, nullptr},
-        {"/api/wifi", HTTP_POST, handle_wifi, nullptr},
-        {"/api/zeroize", HTTP_POST, handle_zeroize, nullptr},
+        {"/app.apk", HTTP_GET, handle_app, nullptr},
+        {"/api/pin", HTTP_POST, handle_codes, nullptr},
+        {"/api/provision", HTTP_POST, handle_codes, fresh},
     };
-    static_assert(device_web_assets::kAssetCount + sizeof(routes) / sizeof(routes[0]) <= 28,
-                  "raise cfg.max_uri_handlers");
+    static_assert(device_web_assets::kAssetCount + std::size(routes) + std::size(actions) <= 32, "raise cfg.max_uri_handlers");
     for (const auto& r : routes) httpd_register_uri_handler(server, &r);
+    for (const auto& a : actions) {
+        const httpd_uri_t r{a.uri, HTTP_POST, handle_action, const_cast<Action*>(&a)};
+        httpd_register_uri_handler(server, &r);
+    }
     return ESP_OK;
+}
+
+bool app_finished() {
+    app_stop = true;
+    return !app_busy;
 }
 
 void stop_server() {
     if (!server) return;
+    while (!app_finished()) vTaskDelay(pdMS_TO_TICKS(20));
     httpd_stop(server);
     server = nullptr;
-}
-
-bool is_running() {
-    return server != nullptr;
 }
 
 void open_session() {
@@ -428,6 +392,16 @@ void open_session() {
 
 void end_session() {
     session_open = false;
+}
+
+void find_app() {
+    const uint32_t size = card::app_open();
+    card::app_close();
+    app_on_card = size == APP_FILE_SIZE ? size : 0U;
+}
+
+uint32_t app_size() {
+    return app_on_card;
 }
 
 uint32_t last_request_ms() {

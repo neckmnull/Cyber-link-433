@@ -1,5 +1,3 @@
-@import "screen.css";
-@font-face { font-family: RF; font-weight: 100 1000; font-stretch: 25% 151%; src: url(fonts/RobotoFlex-Screen.woff); }
 @font-face { font-family: Unbounded; font-weight: 500; src: url(fonts/Unbounded-Medium.woff); }
 @font-face { font-family: Unbounded; font-weight: 600; src: url(fonts/Unbounded-SemiBold.woff); }
 @font-face { font-family: "Golos Text"; font-weight: 400; src: url(fonts/GolosText-Regular.woff); }
@@ -103,9 +101,6 @@ ul.plain li::before { content: ""; position: absolute; left: 2px; top: 8px; widt
 .radio h2 button { all: unset; cursor: pointer; font: inherit; }
 .radio h2 button:focus-visible { outline: 2px solid var(--paper); outline-offset: 2px; }
 .radio .power { margin-left: auto; color: var(--stone); font-size: 12px; white-space: nowrap; }
-.radio .face { width: 172px; height: 320px; margin: 9px 0; border-radius: 3px; overflow: hidden; background: #000; }
-.radio.modern canvas, .radio:not(.modern) .face { display: none; }
-.offstage { position: fixed; left: -999px; top: 0; width: 172px; height: 320px; visibility: hidden; }
 .radio canvas { display: block; width: 172px; height: 320px; margin: 9px 0; image-rendering: pixelated; border-radius: 3px; background: #000; }
 .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .keys button { padding: 4px 0; min-height: 34px; display: grid; place-items: center; font-size: 13px; user-select: none; touch-action: none; }
@@ -207,7 +202,7 @@ body.clean #plan { right: var(--edge); width: auto; height: calc(100vh - 100px);
   #strip, #plan { left: calc(var(--edge) * 2 + 196px); }
   #plan { width: calc(100vw - var(--edge) * 4 - 196px - var(--side)); }
   #radios { flex-direction: column; }
-  .radio:not(.shown) :is(canvas, .face, .keys, a) { display: none; }
+  .radio:not(.shown) :is(canvas, .keys, a) { display: none; }
   #keys { width: 196px; line-height: 1.6; }
   #fall { height: 54px; margin: 8px 0 0; }
   #tabs button { padding: 3px 7px; }
@@ -231,7 +226,7 @@ body.clean #plan { right: var(--edge); width: auto; height: calc(100vh - 100px);
   #strip { grid-row: 5; }
   #radios { grid-row: 6; flex-flow: row wrap; }
   #side { grid-row: 7; }
-  .radio:not(.shown):not(.modern) canvas, .radio.modern:not(.shown) .face, .radio:not(.shown) a { display: block; }
+  .radio:not(.shown) :is(canvas, a) { display: block; }
   .radio:not(.shown) .keys { display: grid; }
   #panel { overflow: visible; }
 }

@@ -23,12 +23,11 @@
 
 ## Required checks before merge
 
-The Phase 0 workflow builds three native ESP-IDF v5.4.1 profiles, compiles synthetic
-legacy opt-in, verifies the specific release rejection, and runs host/configuration
-and protocol tests. See `docs/PHASE0_BASELINE.md`. Do not add an Arduino compatibility
+The CI builds the `dev` and `release` firmware with ESP-IDF v5.4.1 and runs the host tests, see
+`docs/BUILD_RU.md`. Do not add an Arduino compatibility
 layer or reintroduce PlatformIO. Every pull request must still state what was
 checked and what could not be checked; hardware and protocol tests are not implied
-by a successful baseline build. The full target remains:
+by a successful build. The full target remains:
 
 - formatting/static analysis;
 - firmware build from a pinned manifest;

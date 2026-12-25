@@ -1,9 +1,7 @@
 // The window of the bench: reads the state eight times a second and sends short commands.
-import { glyphs } from "./lcd-font.js";
 import { createPlan } from "./plan.js";
 import { story } from "./story.js";
 import qrcode from "./vendor/qrcode.js";
-import { Screen, loadSkin, show } from "./screen.js";
 
 const $ = id => document.getElementById(id);
 // Every text reaches the page as text, never as markup.
@@ -28,8 +26,6 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 let board, state = null, stage = null, plan = null, shown = 1, view = "place", tab = "story", picked = null, report = null, level = 0;
 let paint = "volt", under = false, flat = false, shorting = false, firstHole = null, opened = 0, step = -1;
 const angle = [0, 0, 0], held = {}, lids = [false, false, false], closing = [];
-let modern = true; // the newer screen or the one that the firmware draws itself
-try { modern = localStorage.getItem("cyber-link-modern") !== "0"; } catch { /* the newer one */ }
 
 const page = Math.random().toString(36).slice(2) + Date.now().toString(36); // the bench listens to one page at a time
 const post = (path, body = "") => fetch(path, { method: "POST", body, headers: { "X-Page": page } });
@@ -51,43 +47,21 @@ const ranges = [[-0.3, "#b48cff", "ниже нуля"], [0.3, "#66788c", "зем
 const colour = v => v == null ? "#5a4a26" : ranges.find(r => v < r[0])[1];
 const netOf = {};
 
-// ---------------------------------------------------------------- screens: pixel for pixel as display.cpp draws them
-const tints = ["#ebebeb", "#8c96a0", "#50c8ff", "#5adc6e", "#ff5a50", "#ffc83c"];
-function drawScreen(pen, r) {
-  pen.setTransform(2, 0, 0, 2, 0, 0);
-  pen.fillStyle = "#000";
-  pen.fillRect(0, 0, 172, 320);
-  if (!r.light) return;
-  const letter = (c, x, y) => {
-    const dots = glyphs[c.codePointAt(0)];
-    if (dots) for (let row = 0; row < 13; row++) {
-      const bits = parseInt(dots.substr(row * 2, 2), 16);
-      for (let k = 0; k < 6; k++) if (bits & (32 >> k)) pen.fillRect(x + k, y + row, 1, 1);
-    }
-  };
-  const line = (text, y, tint) => {
-    pen.fillStyle = tints[tint] ?? tints[0];
-    const narrow = [...text].length * 6 > 172; // long prompts have narrow spaces
-    let x = 0;
-    for (const c of text) {
-      letter(c, x, y);
-      x += c === " " && narrow ? 3 : 6;
-    }
-  };
-  if (r.qr) {
-    pen.fillStyle = tints[0];
-    pen.fillRect(4, 40, 164, 164);
-    pen.fillStyle = "#000";
-    [...r.code].forEach((dark, k) => { if (dark === "1") pen.fillRect(4 + (k % 33 + 4) * 4, 40 + (Math.floor(k / 33) + 4) * 4, 4, 4); });
-    line("Наведите камеру телефона", 8, 2);
-    line("Сеть: " + r.ssid, 214, 0);
-    line(r.pass, 227, 0);
-    return;
-  }
-  r.lines.forEach((text, k) => line(text, k * 13, r.tints[k]));
-  pen.fillStyle = tints[1];
-  pen.fillRect(0, 53, 172, 1);
-  r.rows.forEach((text, k) => line(text, 56 + k * 13, r.rowtints[k]));
+// ---------------------------------------------------------------- screens: the very pixels of the firmware
+async function drawScreen(u, n, r) {
+  const mark = r.light ? r.frames : -1;
+  if (u.mark === mark) return;
+  u.mark = mark;
+  const turn = u.asked = (u.asked ?? 0) + 1; // the answers may come in another order
+  if (!r.light) return u.drawn = turn, void (u.pen.fillStyle = "#000", u.pen.fillRect(0, 0, 344, 640));
+  const picture = new ImageData(172, 320);
+  new Uint16Array(await (await fetch("/api/screen?" + n)).arrayBuffer()).forEach((c, k) => // RGB565
+    picture.data.set([(c >> 11) * 255 / 31, (c >> 5 & 63) * 255 / 63, (c & 31) * 255 / 31, 255], k * 4));
+  const ready = await createImageBitmap(picture);
+  if (turn < u.drawn) return;
+  u.drawn = turn;
+  u.pen.imageSmoothingEnabled = false;
+  u.pen.drawImage(ready, 0, 0, 344, 640);
 }
 
 function key(n, name, down) {
@@ -113,7 +87,7 @@ function lid(n, open) {
 }
 let units = null;
 units = [1, 2].map(n => {
-  const screen = make("canvas", { width: 344, height: 640, role: "img", ariaLabel: "Экран рации " + n }), face = make("div", { className: "skin face", role: "img", ariaLabel: "Экран рации " + n });
+  const screen = make("canvas", { width: 344, height: 640, role: "img", ariaLabel: "Экран рации " + n });
   const hold = (inside, name, props = {}) => {
     const b = make("button", props, inside);
     const start = () => name === "panic" && !lids[n] ? lid(n, true) : key(n, name, true);
@@ -126,11 +100,11 @@ units = [1, 2].map(n => {
   const power = make("span", { className: "power num" });
   const phone = make("a", { target: "_blank", rel: "noopener", textContent: "Чат с телефона" });
   const card = make("section", { className: "radio" },
-    make("header", {}, make("h2", {}, make("button", { textContent: "Рация " + n, onclick: () => choose(n) })), power), screen, face,
+    make("header", {}, make("h2", {}, make("button", { textContent: "Рация " + n, onclick: () => choose(n) })), power), screen,
     make("div", { className: "keys" },
       make("button", { ariaLabel: "Повернуть ручку влево", onclick: () => turn(n, -1) }, icon("M11 2v12L3.5 8z")), hold("OK", "knob", { title: "Нажать ручку" }),
       make("button", { ariaLabel: "Повернуть ручку вправо", onclick: () => turn(n, 1) }, icon("M5 2v12l7.5-6z")),
-      hold("Меню", "pair", { title: "Кнопка PAIR (BOOT): меню или назад" }), make("button", { textContent: "Сброс", onclick: () => act(n + " reset") }), hold("PANIC", "panic", { className: "panic", title: "Сначала откроется крышка, второе нажатие сотрёт ключи" })),
+      hold("PAIR", "pair", { title: "Кнопка PAIR (BOOT): стереть, назад, обмен ключами рядом" }), make("button", { textContent: "Сброс", onclick: () => act(n + " reset") }), hold("PANIC", "panic", { className: "panic", title: "Сначала откроется крышка, второе нажатие сотрёт ключи" })),
     phone);
   let wheel = 0;
   card.querySelector(".keys").addEventListener("wheel", e => {
@@ -139,7 +113,7 @@ units = [1, 2].map(n => {
     if (Math.abs(wheel) >= 60) turn(n, Math.sign(wheel)), wheel = 0;
   }, { passive: false });
   $("radios").append(card);
-  return { card, power, phone, screen, face, panic: card.querySelector(".panic"), back: card.querySelectorAll(".keys button")[3], pen: screen.getContext("2d"), look: new Screen(n, act) };
+  return { card, power, phone, screen, panic: card.querySelector(".panic"), pen: screen.getContext("2d"), mark: null };
 });
 function choose(n) {
   shown = n;
@@ -309,7 +283,7 @@ function drawFall(canvas, legend) {
   chirp(8, 8 / top, false, "#8d8a84");
   chirp(9, 16 / top, false, "#8d8a84");
   for (const [at, part] of [[10, 1], [11, 1], [12, 0.25]]) chirp(at, 0, true, "#8d8a84", part);
-  const ink = { 0xE1: "#ff6a47", 0xE2: "#f2efe9", 0xE3: "#f0a93a", 0xE7: "#ff3b1a", 0xEC: "#7fa7b8" }[kind] ?? "#c8c2b6";
+  const ink = { 0xE1: "#ff6a47", 0xE2: "#f2efe9", 0xE3: "#f0a93a", 0xE7: "#ff3b1a", 0xEC: "#7fa7b8", 0xED: "#5adc8a", 0xEF: "#b48cff" }[kind] ?? "#c8c2b6";
   let wrong = 0;
   sent.forEach((s, k) => {
     const bad = heard[k] !== s;
@@ -465,10 +439,7 @@ function aroundPanel() {
   const loss = make("input", { type: "range", min: 0, max: 100, oninput: () => act("0 loss " + loss.value) }), lost = make("output");
   updates.push(() => { if (document.activeElement !== loss) loss.value = state.loss; put(lost, state.loss + " %"); });
   refresh = () => updates.forEach(f => f());
-  const which = make("select", { onchange: () => { modern = which.value === "1"; try { localStorage.setItem("cyber-link-modern", which.value); } catch { /* not remembered */ } panel(); } }, make("option", { value: 1, textContent: "новый" }), make("option", { value: 0, textContent: "как в прошивке" }));
-  which.value = +modern;
-  return [make("h2", { textContent: "Экран раций" }), row("Интерфейс", which), make("p", { className: "note", textContent: modern ? "Новый интерфейс пока живёт в стенде, в прошивке его ещё нет. Ключи, шифрование и передачу выполняет прошивка, меню и рисунок делает эта страница." : "Точная копия того, что прошивка выводит на экран сейчас." }),
-    make("h2", { textContent: "Питание рации " + shown }), check("Блок 18650 подключён", "pack"), check("USB-C в плате C6", "usb"), slide("Батарея", "battery", 2.4, 4.2, 0.05, "В"),
+  return [make("h2", { textContent: "Питание рации " + shown }), check("Блок 18650 подключён", "pack"), check("USB-C в плате C6", "usb"), slide("Батарея", "battery", 2.4, 4.2, 0.05, "В"),
     slide("Выход MT3608", "boost", 3, 15, 0.05, "В"),
     make("h2", { textContent: "Окружение" }), slide("Температура", "celsius", -40, 85, 1, "°C"), row("Случайные потери", loss, lost), check("Антенна прикручена", "antenna"), check("Тумблер радиоплаты", "switch"),
     ...meshRows(updates),
@@ -552,7 +523,7 @@ async function askReport() {
   if (tab === "check") panel();
 }
 
-const kinds = { 0xE1: "сообщение", 0xE2: "подтверждение", 0xE3: "обмен ключами", 0xE7: "SOS", 0xEC: "«получил»" };
+const kinds = { 0xE1: "сообщение", 0xE2: "подтверждение", 0xE3: "обмен ключами", 0xE7: "SOS", 0xEC: "«получил»", 0xED: "группа", 0xEF: "поиск по номеру" };
 function logPanel() {
   const air = make("tbody"), text = make("pre", { id: "console", tabIndex: 0 }), line = make("input", { type: "text", placeholder: "Текст или /status", ariaLabel: "Команда для рации" });
   line.style.width = "100%";
@@ -572,7 +543,7 @@ function logPanel() {
   };
   return [make("h2", { textContent: "Эфир 433 МГц" }), make("table", {}, make("thead", {}, make("tr", {}, ...["Сек.", "Кто кому", "Пакет", "Байт", "дБм"].map(t => make("th", { textContent: t })))), air),
     make("h2", { textContent: "Консоль рации " + shown }), text, make("form", { onsubmit: e => { e.preventDefault(); if (line.value.trim()) mine("console " + line.value); line.value = ""; } }, line),
-    make("p", { className: "note", textContent: "Р — рация, П — плата посередине. USB-консоль прошивки: /status, /pin 1234, /pair radio, /sas, /wifi, /range far, /mesh 10, /lock." })];
+    make("p", { className: "note", textContent: "Р — рация, П — плата посередине. USB-консоль прошивки: /status, /pin 1234, /pair radio, /sas, /wifi, /range far, /mesh 10, /nick Lev17, /find 2, /lock." })];
 }
 
 // ---------------------------------------------------------------- pointing at things
@@ -635,23 +606,10 @@ function draw() {
   put($("clock"), `${Math.floor(state.now / 60)}:${String(Math.floor(state.now % 60)).padStart(2, "0")}`);
   const speed = $("speed");
   if (document.activeElement !== speed) speed.value = [60, 15, 5, 1, 0].find(x => x <= state.speed);
-  const rich = modern && state.steers; // a page that only watches cannot know the menu of the other one
   guests();
   state.radios.forEach((r, k) => {
     const u = units[k];
-    if (r.modern !== modern) act(`${k + 1} modern ${+modern}`);
-    u.card.classList.toggle("modern", rich);
-    if (rich) {
-      u.look.update(r, state.now, state.air.findLast(p => p[9] === k + 1 && !p[7])?.[5] ?? null);
-      r.events.forEach(e => u.look.event(e));
-      show(u.look, u.face, u.screen);
-      put(u.back, u.look.backName());
-    } else {
-      put(u.back, "BOOT");
-      delete u.face.dataset.look;
-      u.screen.turn = 0;
-      drawScreen(u.pen, r);
-    }
+    drawScreen(u, k + 1, r).catch(console.error);
     play(r.sound);
     u.card.classList.toggle("shown", shown === k + 1);
     put(u.power, r.crash ? "сбой" : !r.on ? "выключена" : `${Math.round(Math.max(0, r.charge) * 100)} % · SF${r.sf}`);
@@ -733,24 +691,23 @@ function advise() {
     $("hint").removeAttribute("hidden");
     return $("hint").replaceChildren(make("span", { textContent: "Стендом управляет другое окно, вы смотрите." }), ...(state.maySteer ? [make("button", { className: "main", textContent: "Взять управление", onclick: () => post("/api/take") })] : []));
   }
-  const waiting = modern ? units.filter(u => u.look.view === "search") : [], near = waiting.filter(u => !u.look.sel);
-  const far = near.length && state.distance > 0.56, deaf = !far && waiting.some(u => u.look.sel) && (state.stations.length ? state.paceMargin : state.margin) < 0;
-  const next = far ? `Режим «Рядом» работает до полуметра, а между рациями ${metres(state.distance)}.` : deaf ? `По радио рации не слышат друг друга: не хватает ${Math.round(-(state.stations.length ? state.paceMargin : state.margin))} дБ.` : waiting.length === 1 ? `Рация ${waiting[0].look.n} ждёт. Начните обмен ключами и на рации ${3 - waiting[0].look.n}.` : "";
+  const says = (n, words) => state.radios[n - 1].text.includes(words);
+  const waiting = [1, 2].filter(n => says(n, "Ищем рацию")), near = waiting.filter(n => says(n, "Пара 2.4")), room = state.stations.length ? state.paceMargin : state.margin;
+  const far = near.length && state.distance > 0.56, deaf = !far && waiting.length > near.length && room < 0, other = waiting.length === 1 ? 3 - waiting[0] : 0;
+  const next = far ? `Режим «Рядом» работает до полуметра, а между рациями ${metres(state.distance)}.` : deaf ? `По радио рации не слышат друг друга: не хватает ${Math.round(-room)} дБ.` : other ? `Рация ${waiting[0]} ждёт. Начните обмен ключами и на рации ${other}.` : "";
   if (next === advice) return;
   advice = next;
   $("hint").toggleAttribute("hidden", !next);
-  const other = waiting.length === 1 ? units[2 - waiting[0].look.n] : null;
-  $("hint").replaceChildren(make("span", { textContent: next }), ...(far ? [make("button", { className: "main", textContent: "Поднести рации", onclick: () => act("0 distance 0.15") }),
-    ...(state.margin > 0 ? [make("button", { textContent: "Обмен по радио", onclick: () => near.forEach(u => u.look.byRadio()) })] : [])]
-    : deaf ? [make("button", { className: "main", textContent: "Сблизить рации", onclick: () => act("0 distance " + state.reach[0] / 3) })]
-      : other?.look.vault === "open" ? [make("button", { className: "main", textContent: "Начать на рации " + other.look.n, onclick: () => { const mode = waiting[0].look.sel; other.look.go("pair", mode); other.look.ok(); } })] : []));
+  const main = (textContent, onclick) => make("button", { className: "main", textContent, onclick });
+  $("hint").replaceChildren(make("span", { textContent: next }), ...(far ? [main("Поднести рации", () => act("0 distance 0.15")), ...(state.margin > 0 ? [make("button", { textContent: "Обмен по радио", onclick: () => near.forEach(n => act(n + " console /pair radio")) })] : [])]
+    : deaf ? [main("Сблизить рации", () => act("0 distance " + state.reach[0] / 3))]
+      : other ? [main("Начать на рации " + other, () => act(`${other} console /pair ${near.length ? "prox" : "radio"}`))] : []));
 }
 async function loop() {
   try {
-    state = await (await fetch(`/api/state?${shown}&screens`, { headers: { "X-Page": page } })).json();
+    state = await (await fetch(`/api/state?${shown}`, { headers: { "X-Page": page } })).json();
     if ($("problem").dataset.lost) put($("problem"), ""), $("problem").dataset.lost = "";
     draw();
-    for (const n of [1, 2]) if (state.radios[n - 1].light || !state.radios[n - 1].on) for (const c of unlit[n].splice(0)) units[n - 1].look.type(c);
   } catch (e) {
     put($("problem"), "Симулятор не отвечает: запустите tools/simulator.py");
     $("problem").dataset.lost = "1";
@@ -762,10 +719,10 @@ async function loop() {
 $("speed").onchange = e => act("0 speed " + e.target.value);
 const clean = () => { press($("clean"), document.body.classList.toggle("clean")); stage?.resize(); };
 $("clean").onclick = clean;
-// The keyboard works the selected radio. Arrows, Enter and Backspace turn the knob and press the buttons of the board,
-// letters and digits go straight to the screen. During the show the arrows turn its pages.
+// The keyboard works the selected radio: arrows, Enter and Backspace turn the knob and press the buttons of the board.
+// During the show the arrows turn its pages.
 let byMouse = false;
-const pressed = {}, unlit = { 1: [], 2: [] }; // unlit: letters typed before the screen has lit up
+const pressed = {};
 addEventListener("pointerdown", () => { byMouse = true; }, true);
 for (const what of ["click", "change", "pointerup"]) addEventListener(what, () => { // a click must not leave the keys with a button or a slider
   if (byMouse && /^(BUTTON|SELECT)$/.test(document.activeElement?.tagName) || byMouse && /range|checkbox/.test(document.activeElement?.type)) document.activeElement.blur();
@@ -776,7 +733,7 @@ addEventListener("keydown", e => {
   if (e.altKey && (e.code === "Digit1" || e.code === "Digit2")) return e.preventDefault(), choose(+e.code.at(-1));
   if (e.key === "F2") return e.preventDefault(), clean();
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
-  const n = shown, look = units[n - 1].look, onButton = /^(BUTTON|A)$/.test(e.target.tagName) || e.target.id === "console";
+  const n = shown, onButton = /^(BUTTON|A)$/.test(e.target.tagName) || e.target.id === "console";
   if (step >= 0) {
     if (["ArrowRight", "PageDown"].includes(e.key)) return void goTo(step + 1 < story.length ? step + 1 : -1);
     if (["ArrowLeft", "PageUp"].includes(e.key)) return void (step > 0 && goTo(step - 1));
@@ -784,24 +741,19 @@ addEventListener("keydown", e => {
   }
   const way = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
   if (way && e.target.id !== "console") return e.preventDefault(), turn(n, way);
-  if (e.key === "Enter" || (e.key === " " && look.view !== "compose")) {
+  if (e.key === "Enter" || e.key === " ") {
     if (onButton) return;
     e.preventDefault();
     if (e.repeat || pressed.knob) return;
-    if (modern && look.enter()) return void act(n + " wake");
     pressed.knob = n;
     return key(n, "knob", true);
   }
   if (e.key === "Backspace" || e.key === "Escape") {
     e.preventDefault();
-    if (modern && e.key === "Backspace" && look.rub()) return void act(n + " wake");
     if (e.repeat || pressed.pair) return;
     pressed.pair = n;
     return key(n, "pair", true);
   }
-  if (!modern || [...e.key].length !== 1 || (onButton && e.key === " ")) return;
-  if (!state.radios[n - 1].light) return e.preventDefault(), unlit[n].push(e.key), void act(n + " wake");
-  if (look.type(e.key)) e.preventDefault(), act(n + " wake");
 });
 addEventListener("keyup", e => {
   const name = { Enter: "knob", " ": "knob", Backspace: "pair", Escape: "pair" }[e.key];
@@ -815,7 +767,7 @@ addEventListener("blur", () => { for (const name of ["knob", "pair"]) if (presse
   for (const p of board.parts) for (const [hole, net] of p.pins) netOf[hole] = net;
   plan = createPlan($("plan"), board, { colour, volts, amps, holeName, netOf, pick });
   panel();
-  await Promise.all([document.fonts.load("600 16px 'JetBrains Mono'"), loadSkin()]);
+  await document.fonts.load("600 16px 'JetBrains Mono'");
   try {
     const { createStage } = await import("./scene.js");
     stage = await createStage($("stage"), $("tags"), board, state.parts.map(p => p[2]), units.map(u => u.screen), {

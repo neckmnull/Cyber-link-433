@@ -16,7 +16,7 @@ namespace oled {
 struct u8g2_t {};
 struct u8x8_t {};
 enum { U8X8_MSG_BYTE_START_TRANSFER, U8X8_MSG_BYTE_SEND, U8X8_MSG_BYTE_END_TRANSFER,
-       U8X8_MSG_DELAY_MILLI, U8G2_R0, HAL_OK };
+       U8X8_MSG_DELAY_MILLI, U8G2_R1, HAL_OK };
 int hi2c2, init_count;
 bool connected;
 void MX_I2C2_Init() {}
@@ -174,6 +174,17 @@ void mesh_test() {
         assert(a.read(changed(Pod(9).send(call), 1, 2)) && a.friend_ == 9 && a.friend_hops == 2);
         pod_route_forget(&a, 9);
         assert(pod_air_ring(a.send(longest, POD_MESH_CALL_MS + 2).data()) == 3);
+    }
+    {
+        // Restarted, the friend repeats the same text from a new address: that is where the answer goes.
+        Pod a(1);
+        const Bytes other = wire_of(peer, EnvelopeKind::SecureData, 2, {9, 9, 9});
+        for (int k = 0; k < 3; ++k) assert(a.read(Pod(static_cast<uint16_t>(20 + k)).send(other)));
+        assert(a.read(Pod(8).send(longest)) && a.friend_ == 8);
+        assert(a.read(Pod(9).send(longest)) && a.friend_ == 9);
+        // A crowd of strangers does not push the way to the friend out.
+        for (uint16_t k = 0; k < 400; ++k) a.hear(changed(Pod(static_cast<uint16_t>(1000 + k)).send(sos), 2, static_cast<uint8_t>(k)), 10U * k);
+        assert(pod_route_find(&a, 9));
     }
     // Among many the far pod speaks first, one that hardly hears comes last, a crowd draws lots longer.
     assert(pod_mesh_delay_ms(-4, 7, 8, 3) < pod_mesh_delay_ms(12, 7, 8, 0) && pod_mesh_delay_ms(-9, 7, 8, 0) > pod_mesh_delay_ms(8, 7, 8, 0));
@@ -387,6 +398,11 @@ void mesh_test() {
     }
     // A new address after a restart: the friend is not known any more, and the old way leads nowhere.
     {
+        pod_mesh_t fresh;
+        for (uint32_t unique : {0U, 1U, 0x12345678U, 0xFFFFFFFFU}) {
+            pod_mesh_init(&fresh, 0, unique);
+            assert(fresh.address >= 0x8000U);  // never the number of a radio
+        }
         Pod a(1);
         a.friend_ = 5;
         a.friend_hops = 3;
@@ -415,7 +431,16 @@ void mesh_test() {
     const auto packet = rx.packet;
     peer.feed_rx(announce, pod_encode_caps_response(2, &caps, announce));
     assert(peer.poll_rx(rx) && peer.caps().mesh() && peer.caps().relay && peer.caps().hops == 15 && peer.caps().load == 6);
-    assert(peer.caps().relayed == 0x1234 && peer.caps().name == "E22-SX1268");
+    assert(peer.caps().relayed == 0x1234 && peer.caps().name == "E22-SX1268" && peer.caps().groups);
+    const uint16_t size = pod_encode_caps_response(2, &caps, announce);
+    announce[POD_HEADER_SIZE + 25U] = 0; // the firmware before the groups
+    const uint16_t crc = pod_crc16_ccitt(announce + 1, size - 3U);
+    announce[size - 2] = static_cast<uint8_t>(crc >> 8U);
+    announce[size - 1] = static_cast<uint8_t>(crc);
+    peer.feed_rx(announce, size);
+    assert(peer.poll_rx(rx) && peer.caps().mesh() && !peer.caps().groups && peer.build_pod_rear(80, 1, 2).empty());
+    peer.feed_rx(announce, pod_encode_caps_response(2, &caps, announce));
+    assert(peer.poll_rx(rx) && peer.caps().rear);
     pod_filter_t uart;
     pod_filter_init(&uart);
     pod_event_t ev;
@@ -423,6 +448,7 @@ void mesh_test() {
         pod_filter_push(&uart, command.data(), command.size());
         return pod_filter_next(&uart, &ev) && ev.action == action;
     };
+    assert(told(peer.build_pod_rear(80, 1, 2), POD_ACTION_LOCAL_REAR) && ev.rear[0] == 80 && ev.rear[1] == 1 && ev.rear[2] == 2);
     assert(told(peer.build_pod_relay(false), POD_ACTION_LOCAL_RELAY) && !ev.relay);
     assert(told(peer.build_pod_relay(true), POD_ACTION_LOCAL_RELAY) && ev.relay);
     assert(told(peer.build_pod_address(0xBEEF, 12), POD_ACTION_LOCAL_ADDRESS) && ev.address == 0xBEEF && ev.limit == 12);
@@ -604,10 +630,12 @@ int main() {
     assert(!chat::Beacon::valid("x\n") && !chat::Beacon::valid("\xc2\x81"));
     assert(chat::Beacon::valid(std::string(96, 'x')) && !chat::Beacon::valid(std::string(97, 'x')));
     chat::Beacon beacon;
-    assert(beacon.receive(1, "SOS", 0));
-    assert(!beacon.receive(1, "SOS", 14999));
-    assert(beacon.receive(2, "SOS", 14999));
-    assert(beacon.receive(1, "SOS", 15000));
+    assert(beacon.receive("SOS", 0));
+    assert(!beacon.receive("SOS", 14999));
+    assert(beacon.receive("SOS 55.1,37.2", 14999)); // somebody else
+    assert(beacon.receive("SOS", 15000));
+    assert(beacon.receive("a", 15000) && beacon.receive("b", 15000) && !beacon.receive("c", 15000)); // a flood
+    assert(beacon.receive("c", 30000));
     std::deque<chat::ChatEntry> history;
     for (unsigned i = 0; i < 32; ++i) chat::append_message(history, {1, "real", "rx"});
     chat::append_message(history, {2, "SOS", "sos"});

@@ -22,6 +22,7 @@ class _Target {
     this.time, {
     this.mark,
     this.fromPeer = false,
+    this.author,
     this.old = false,
   });
 
@@ -32,13 +33,16 @@ class _Target {
   final DateTime time;
   final FieldMark? mark;
   final bool fromPeer;
+  final String? author;
   final bool old;
 
   bool same(_Target? other) =>
       other != null &&
       other.lat == lat &&
       other.lon == lon &&
-      other.time == time;
+      other.time == time &&
+      other.name == name &&
+      other.author == author;
 }
 
 /// Marks, positions from the chat, direction and distance to them, and GPX.
@@ -104,24 +108,38 @@ class _PointsScreenState extends State<PointsScreen> {
         m.time,
         mark: m,
       ),
-    for (final msg in controller.radio.messages)
+    for (final msg in controller.radio.allMessages)
       if (msg.geo case final geo?)
         _Target(
           msg.text.isEmpty
-              ? (msg.incoming ? 'Точка собеседника' : 'Моя точка')
+              ? (msg.incoming
+                    ? (msg.who != null
+                          ? 'Точка (${msg.who})'
+                          : 'Точка собеседника')
+                    : 'Моя точка')
               : msg.text,
           geo.lat,
           geo.lon,
           geo.accuracyMeters,
           msg.createdAt,
           fromPeer: msg.incoming,
+          author: msg.incoming ? msg.who : null,
           old: msg.old,
         ),
   ];
 
   void _copyGpx(AppController controller, List<_Target> targets) {
     final gpx = buildGpx(
-      [for (final t in targets) (name: t.name, lat: t.lat, lon: t.lon)],
+      [
+        for (final t in targets)
+          (
+            name: t.author != null && !t.name.contains(t.author!)
+                ? '${t.name} (${t.author})'
+                : t.name,
+            lat: t.lat,
+            lon: t.lon,
+          ),
+      ],
       [
         for (final m in controller.marks)
           (name: kMarkLabels[m.kind] ?? m.kind, lat: m.lat, lon: m.lon),
@@ -232,7 +250,10 @@ class _PointsScreenState extends State<PointsScreen> {
                   if (_here != null) _whereFrom(_here!, t),
                   '±${t.accuracy} м',
                   t.old ? 'старая, время неизвестно' : clockTime(t.time),
-                  if (t.fromPeer) 'по данным собеседника',
+                  if (t.fromPeer)
+                    t.author != null
+                        ? 'от: ${t.author}'
+                        : 'по данным собеседника',
                 ].join(' · '),
               ),
               selected: t.same(selected),
@@ -366,7 +387,11 @@ class _Heading extends StatelessWidget {
                         : 'Азимут ${bearing.round()}° (${compassPoint(bearing)})',
                   ),
                   if (target.fromPeer)
-                    const Text('Координаты прислал собеседник'),
+                    Text(
+                      target.author != null
+                          ? 'Координаты от: ${target.author}'
+                          : 'Координаты прислал собеседник',
+                    ),
                 ],
               ),
             ),

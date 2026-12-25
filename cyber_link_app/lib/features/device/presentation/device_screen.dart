@@ -4,7 +4,23 @@ import '../../../app/shell.dart';
 import '../../../app/state/app_controller.dart';
 import '../../../shared/models/node_state.dart';
 import '../../../shared/widgets/connection_indicator.dart';
+import '../../../shared/widgets/device_icon.dart';
+import '../../../shared/widgets/scalloped_clipper.dart';
 import '../../../shared/widgets/ui_components.dart';
+
+final RegExp _wifiNetChars = RegExp(r'^[A-Za-z0-9_-]+$');
+
+bool isValidWifiSsid(String raw) =>
+    raw.isNotEmpty && raw.length <= 24 && _wifiNetChars.hasMatch(raw);
+
+bool isValidWifiPassword(String raw) =>
+    raw.isEmpty ||
+    (raw.length >= 12 && raw.length <= 32 && _wifiNetChars.hasMatch(raw));
+
+int? parseWifiIdle(String raw) {
+  final value = int.tryParse(raw.trim());
+  return value != null && value >= 0 && value <= 240 ? value : null;
+}
 
 /// Only what the firmware really reports and accepts.
 class DeviceScreen extends StatelessWidget {
@@ -17,6 +33,33 @@ class DeviceScreen extends StatelessWidget {
   ) async {
     final error = await command;
     if (context.mounted) showAppSnackBar(context, error ?? done);
+  }
+
+  Future<void> _editWifi(BuildContext context, NodeState node) async {
+    final radio = AppControllerScope.of(context).radio;
+    final edited = await showDialog<({String ssid, String pass, int idle})>(
+      context: context,
+      builder: (_) => _WifiSettingsDialog(
+        initialSsid: node.wifiSsid ?? '',
+        initialIdle: node.wifiIdleMinutes ?? 15,
+      ),
+    );
+    if (edited == null || !context.mounted) return;
+    final restart =
+        edited.ssid != (node.wifiSsid ?? '') || edited.pass.isNotEmpty;
+    final error = await radio.setWifiSettings(
+      ssid: edited.ssid,
+      password: edited.pass,
+      idleMinutes: edited.idle,
+    );
+    if (!context.mounted) return;
+    showAppSnackBar(
+      context,
+      error ??
+          (restart
+              ? 'Настройки Wi-Fi сохранены. Подключите телефон к сети рации заново.'
+              : 'Настройки Wi-Fi сохранены.'),
+    );
   }
 
   Future<void> _zeroize(BuildContext context) async {
@@ -41,130 +84,224 @@ class DeviceScreen extends StatelessWidget {
     final radio = AppControllerScope.of(context).radio;
     final node = radio.node;
     final status = linkStatusOf(radio);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: const MainAppBar(title: 'Рация'),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                StatusChip(label: status.label, tone: status.tone),
-                const SizedBox(height: 8),
-                Text(status.hint),
-              ],
+          Card(
+            color: colors.primaryContainer,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(28),
+              side: BorderSide(
+                color: colors.outlineVariant.withValues(alpha: 0.22),
+              ),
             ),
-          ),
-          if (node != null) ..._readings(node, stale: !radio.online),
-          const SectionHeader('Управление'),
-          if (node != null && (node.range == 'near' || node.range == 'far'))
-            _RangeControl(node),
-          SettingsTile(
-            icon: Icons.key_outlined,
-            title: node?.e2ee == true ? 'Повторить сопряжение' : 'Сопряжение',
-            subtitle: 'Обмен ключами шифрования со второй рацией',
-            onTap: () => Navigator.of(context).pushNamed('/pair'),
-          ),
-          // The firmware does not report the current mode, so a switch could
-          // show a wrong position.
-          ListTile(
-            leading: const Icon(Icons.volume_up_outlined),
-            title: const Text('Звук и вибрация рации'),
-            subtitle: Wrap(
-              spacing: 8,
-              children: [
-                OutlinedButton(
-                  onPressed: () => _run(
-                    context,
-                    radio.setSilent(silent: false),
-                    'Звук и вибрация включены.',
-                  ),
-                  child: const Text('Включить'),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: DefaultTextStyle.merge(
+                style: TextStyle(color: colors.onPrimaryContainer),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 10,
+                  children: [
+                    Row(
+                      spacing: 12,
+                      children: [
+                        ClipPath(
+                          clipper: const ScallopedClipper(),
+                          child: ColoredBox(
+                            color: colors.primary,
+                            child: SizedBox.square(
+                              dimension: 48,
+                              child: Center(
+                                child: DeviceIcon(
+                                  size: 26,
+                                  color: colors.onPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            node == null ? 'Рация' : 'Рация ${node.name}',
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w500,
+                              color: colors.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      status.label,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(status.hint),
+                  ],
                 ),
-                OutlinedButton(
-                  onPressed: () => _run(
-                    context,
-                    radio.setSilent(silent: true),
-                    'Звук и вибрация выключены.',
-                  ),
-                  child: const Text('Выключить'),
+              ),
+            ),
+          ),
+          if (node != null) ...[
+            const SizedBox(height: 4),
+            SettingsGroup(
+              title: !radio.online ? 'Последние данные' : 'Состояние',
+              rows: _readings(node),
+            ),
+          ],
+          const SizedBox(height: 8),
+          SettingsGroup(
+            title: 'Управление',
+            rows: [
+              if (node != null && (node.range == 'near' || node.range == 'far'))
+                _RangeControl(node),
+              if (node != null &&
+                  (node.wifiSsid != null || node.wifiIdleMinutes != null))
+                SettingsTile(
+                  icon: Icons.wifi_outlined,
+                  title: 'Wi-Fi рации',
+                  subtitle: [
+                    if (node.wifiSsid != null) node.wifiSsid!,
+                    if (node.wifiIdleMinutes != null)
+                      node.wifiIdleMinutes == 0
+                          ? 'не выключать'
+                          : 'выкл. через ${node.wifiIdleMinutes} мин',
+                  ].join(' · '),
+                  onTap: () => _editWifi(context, node),
                 ),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.notifications_active_outlined),
-            title: const Text('Звуковой сигнал'),
-            subtitle: const Text('Проверка звука и поиск рации'),
-            onTap: () => _run(context, radio.testSignal(), 'Сигнал подан.'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.lock_outline),
-            title: const Text('Заблокировать рацию'),
-            subtitle: const Text(
-              'Скроет переписку и на её экране. Ключи сохранятся, сообщения '
-              'будут приниматься',
-            ),
-            onTap: () async {
-              final confirmed = await showConfirmation(
-                context,
-                title: 'Заблокировать рацию?',
-                message: 'Сеанс завершится. Из памяти телефона исчезнут переписка, очередь и метки. Активный SOS продолжится.',
-                confirmLabel: 'Заблокировать',
-              );
-              if (confirmed && context.mounted) {
-                await _run(context, radio.lockRadio(), 'Рация заблокирована.');
-              }
-            },
-          ),
-          ListTile(
-            leading: Icon(
-              Icons.delete_forever_outlined,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            title: const Text('Удалить ключи шифрования'),
-            subtitle: const Text('Действие необратимо'),
-            onTap: () => _zeroize(context),
+              SettingsTile(
+                icon: Icons.key_outlined,
+                title: node?.e2ee == true
+                    ? 'Повторить сопряжение'
+                    : 'Сопряжение',
+                subtitle: 'Обмен ключами шифрования со второй рацией',
+                onTap: () => Navigator.of(context).pushNamed('/pair'),
+              ),
+              // The firmware does not report the current mode, so a switch could
+              // show a wrong position.
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
+                leading: CircleAvatar(
+                  backgroundColor: colors.secondaryContainer,
+                  foregroundColor: colors.onSecondaryContainer,
+                  child: const Icon(Icons.volume_up_outlined, size: 22),
+                ),
+                title: const Text('Звук и вибрация рации'),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () => _run(
+                          context,
+                          radio.setSilent(silent: false),
+                          'Звук и вибрация включены.',
+                        ),
+                        child: const Text('Включить'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _run(
+                          context,
+                          radio.setSilent(silent: true),
+                          'Звук и вибрация выключены.',
+                        ),
+                        child: const Text('Выключить'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SettingsTile(
+                icon: Icons.notifications_active_outlined,
+                title: 'Звуковой сигнал',
+                subtitle: 'Проверка звука и поиск рации',
+                onTap: () => _run(context, radio.testSignal(), 'Сигнал подан.'),
+              ),
+              SettingsTile(
+                icon: Icons.lock_outline,
+                title: 'Заблокировать рацию',
+                subtitle:
+                    'Скроет переписку и на её экране. Ключи сохранятся, сообщения '
+                    'будут приниматься',
+                onTap: () async {
+                  final confirmed = await showConfirmation(
+                    context,
+                    title: 'Заблокировать рацию?',
+                    message: 'Сеанс завершится. Из памяти телефона исчезнут переписка, очередь и метки. Активный SOS продолжится.',
+                    confirmLabel: 'Заблокировать',
+                  );
+                  if (confirmed && context.mounted) {
+                    await _run(
+                      context,
+                      radio.lockRadio(),
+                      'Рация заблокирована.',
+                    );
+                  }
+                },
+              ),
+              ListTile(
+                minTileHeight: 60,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
+                leading: CircleAvatar(
+                  backgroundColor: colors.errorContainer,
+                  foregroundColor: colors.onErrorContainer,
+                  child: const Icon(Icons.delete_forever_outlined, size: 22),
+                ),
+                title: const Text('Удалить ключи шифрования'),
+                subtitle: const Text('Действие необратимо'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _zeroize(context),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  List<Widget> _readings(NodeState node, {required bool stale}) => [
-    SectionHeader(stale ? 'Последние данные' : 'Состояние'),
-    ListTile(
-      leading: const Icon(Icons.tag),
-      title: const Text('Номер рации'),
-      subtitle: Text('${node.node}'),
+  List<Widget> _readings(NodeState node) => [
+    SettingsTile(
+      icon: Icons.tag,
+      title: 'Имя рации',
+      subtitle: node.name,
+      trailing: const SizedBox.shrink(),
     ),
-    ListTile(
-      leading: Icon(
-        node.lowBattery
-            ? Icons.battery_alert_outlined
-            : Icons.battery_std_outlined,
-      ),
-      title: const Text('Питание'),
-      subtitle: Text(
-        node.batteryPercent == null
-            ? 'Внешнее питание'
-            : 'Батарея ${node.batteryPercent}%'
-                  '${node.charging ? ', заряжается' : ''}'
-                  '${node.lowBattery ? ', низкий заряд' : ''}',
-      ),
+    SettingsTile(
+      icon: node.lowBattery
+          ? Icons.battery_alert_outlined
+          : Icons.battery_std_outlined,
+      title: 'Питание',
+      subtitle: node.batteryPercent == null
+          ? 'Внешнее питание'
+          : 'Батарея ${node.batteryPercent}%'
+                '${node.charging ? ', заряжается' : ''}'
+                '${node.lowBattery ? ', низкий заряд' : ''}',
+      trailing: const SizedBox.shrink(),
     ),
-    ListTile(
-      leading: const Icon(Icons.cell_tower_outlined),
-      title: const Text('Радиомодуль'),
-      subtitle: Text(node.pod.isEmpty ? 'Не определён' : node.pod),
+    SettingsTile(
+      icon: Icons.cell_tower_outlined,
+      title: 'Радиомодуль',
+      subtitle: node.pod.isEmpty ? 'Не определён' : node.pod,
+      trailing: const SizedBox.shrink(),
     ),
-    ListTile(
-      leading: const Icon(Icons.shield_outlined),
-      title: const Text('Датчик вскрытия'),
-      subtitle: Text(node.tamper == 'OK' ? 'Не срабатывал' : node.tamper),
+    SettingsTile(
+      icon: Icons.shield_outlined,
+      title: 'Датчик вскрытия',
+      subtitle: node.tamper == 'OK' ? 'Не срабатывал' : node.tamper,
+      trailing: const SizedBox.shrink(),
     ),
   ];
 }
@@ -189,35 +326,161 @@ class _RangeControl extends StatelessWidget {
       _ => 'Состояние согласования неизвестно.',
     };
     return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       title: const Text('Дальность'),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
         children: [
           Semantics(
             liveRegion: true,
             child: Text(radio.online ? label : 'Нет связи с рацией'),
           ),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'near', label: Text('Ближняя')),
-              ButtonSegment(value: 'far', label: Text('Дальняя')),
-            ],
-            selected: {node.range},
-            onSelectionChanged:
-                !radio.online ||
-                    !node.e2ee ||
-                    busy ||
-                    !const ['ok', 'failed'].contains(node.rangeState)
-                ? null
-                : (value) async {
-                    final error = await radio.setRange(value.single);
-                    if (context.mounted && error != null) {
-                      showAppSnackBar(context, error);
-                    }
-                  },
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'near', label: Text('Ближняя')),
+                ButtonSegment(value: 'far', label: Text('Дальняя')),
+              ],
+              selected: {node.range},
+              onSelectionChanged:
+                  !radio.online ||
+                      !node.e2ee ||
+                      busy ||
+                      !const ['ok', 'failed'].contains(node.rangeState)
+                  ? null
+                  : (value) async {
+                      final error = await radio.setRange(value.single);
+                      if (context.mounted && error != null) {
+                        showAppSnackBar(context, error);
+                      }
+                    },
+            ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _WifiSettingsDialog extends StatefulWidget {
+  const _WifiSettingsDialog({
+    required this.initialSsid,
+    required this.initialIdle,
+  });
+
+  final String initialSsid;
+  final int initialIdle;
+
+  @override
+  State<_WifiSettingsDialog> createState() => _WifiSettingsDialogState();
+}
+
+class _WifiSettingsDialogState extends State<_WifiSettingsDialog> {
+  late final TextEditingController _ssid = TextEditingController(
+    text: widget.initialSsid,
+  );
+  final TextEditingController _pass = TextEditingController();
+  late final TextEditingController _idle = TextEditingController(
+    text: '${widget.initialIdle}',
+  );
+  bool _hidePass = true;
+
+  @override
+  void dispose() {
+    _ssid.dispose();
+    _pass.dispose();
+    _idle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ssid = _ssid.text;
+    final pass = _pass.text;
+    final idle = parseWifiIdle(_idle.text);
+    final ssidOk = isValidWifiSsid(ssid);
+    final passOk = isValidWifiPassword(pass);
+    final valid = ssidOk && passOk && idle != null;
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Wi-Fi рации'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 12,
+        children: [
+          const Text(
+            'Если изменить имя сети или пароль, Wi-Fi рации перезапустится — '
+            'телефон придётся подключить заново.',
+          ),
+          TextField(
+            controller: _ssid,
+            maxLength: 24,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'Имя сети',
+              helperText: 'До 24 латинских букв, цифр, - и _',
+              errorText: ssid.isEmpty || ssidOk
+                  ? null
+                  : 'Только латинские буквы, цифры, - и _',
+            ),
+          ),
+          TextField(
+            controller: _pass,
+            maxLength: 32,
+            obscureText: _hidePass,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'Новый пароль',
+              helperText: 'Пусто — не менять. Или 12–32 знака',
+              errorText: passOk
+                  ? null
+                  : 'От 12 до 32 латинских букв, цифр, - и _',
+              suffixIcon: IconButton(
+                tooltip: _hidePass ? 'Показать пароль' : 'Скрыть пароль',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: Icon(
+                  _hidePass
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+                onPressed: () => setState(() => _hidePass = !_hidePass),
+              ),
+            ),
+          ),
+          TextField(
+            controller: _idle,
+            keyboardType: TextInputType.number,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'Выключать без телефона, мин',
+              helperText: '0 — никогда, до 240 минут',
+              errorText: idle != null ? null : 'Введите число от 0 до 240',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: valid
+              ? () =>
+                    Navigator.of(context)
+                        .pop((ssid: ssid, pass: pass, idle: idle))
+              : null,
+          child: const Text('Сохранить'),
+        ),
+      ],
     );
   }
 }

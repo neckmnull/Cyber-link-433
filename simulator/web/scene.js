@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/RoomEnvironment.js";
 
-const INK = 0x111215, PAPER = 0xf2efe9, RED = 0xff4a22, AMBER = 0xf0a93a, STONE = 0xc8c2b6;
+const PAPER = 0xf2efe9, RED = 0xff4a22, AMBER = 0xf0a93a, STONE = 0xc8c2b6;
 const SCALE = 0.17, FOOT = 62.6;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = THREE.MathUtils.clamp, lerp = THREE.MathUtils.lerp;
@@ -68,7 +68,7 @@ function buildRadio(head, screen) {
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.userData.key = key;
     root.add(mesh);
-    modules.push({ key, mesh, way: new THREE.Vector3(...(apart[key] ?? [0, 0, 0])), front: (apart[key] ?? [0, 0, 0])[2] > 0 });
+    modules.push({ key, mesh, way: new THREE.Vector3(...(apart[key] ?? [0, 0, 0])) });
     return mesh;
   };
   for (const p of head.parts) {
@@ -87,7 +87,7 @@ function buildRadio(head, screen) {
       : new THREE.MeshStandardMaterial({ color: rgb(s.color), roughness: shiny ? 0.28 : 0.6, metalness: shiny ? 0.85 : 0.05 }));
     mesh.userData.body = s.body;
     if (glass) mesh.castShadow = false;
-    if (s.body === "Rear_OLED_Polycarbonate_Lens") modules.at(-1).way.set(-34, 0, -140), modules.at(-1).front = false;
+    if (s.body === "Rear_OLED_Polycarbonate_Lens") modules.at(-1).way.set(-34, 0, -140);
   }
   const seal = new THREE.Shape(), hole = new THREE.Path(), frame = (path, w, h) => path.moveTo(-w, -h).lineTo(w, -h).lineTo(w, h).lineTo(-w, h).lineTo(-w, -h);
   frame(seal, 41.6, 56.6);
@@ -599,7 +599,7 @@ export async function createStage(canvas, tags, board, values, screens, hooks) {
   let state = null, shown = 1, view = "place", mode = "volt", under = false, picked = null, take = 0;
   const pose = { half: 53, raise: 0, open: 0, lift: 0, land: 1, cold: 0, hot: 0, noise: 0 }, target = { ...pose };
   let walked = "", lastPacket = null, flight = null, framed = "", edges = { left: 0, right: 0 };
-  let parted = false; // on the way to the board the case comes apart first, then all of it goes up
+  let parted = 0; // the way to the board: 0 the case comes apart, 1 all of it goes up, 2 the camera flies to the board
   const heights = place => (x, z) => heightOf(place, x, z, pose.half);
 
   function shot() {
@@ -618,7 +618,7 @@ export async function createStage(canvas, tags, board, values, screens, hooks) {
     return fit(near_shot(at, wide));
   }
   function near_shot(at, wide) {
-    if (view === "radio" || !parted) return take > 0.5 || view === "board" ? { eye: at(470 * wide, 170 * wide, 430 * wide), look: at(0, 4, 14) } : { eye: at(52 * wide, 58 * wide, 446 * wide), look: at(-6, 22, 0) };
+    if (view === "radio" || parted < 2) return take > 0.5 || view === "board" ? { eye: at(470 * wide, 170 * wide, 430 * wide), look: at(0, 4, 14) } : { eye: at(52 * wide, 58 * wide, 446 * wide), look: at(-6, 22, 0) };
     return under ? { eye: at(-14, -26 * wide, -172 * wide), look: at(0, 0, 6) } : { eye: at(14, -56 * wide, 166 * wide), look: at(0, 0, 6) };
   }
   function fly(seconds = 1.5) {
@@ -751,13 +751,14 @@ export async function createStage(canvas, tags, board, values, screens, hooks) {
   }), 256, 1);
   nearby.minFilter = nearby.magFilter = THREE.LinearFilter;
   nearby.needsUpdate = true;
-  const packetPaint = { 0xe1: RED, 0xe2: PAPER, 0xe3: AMBER, 0xe7: 0xff2a00 };
+  const packetPaint = { 0xe1: RED, 0xe2: PAPER, 0xe3: AMBER, 0xe7: 0xff2a00, 0xed: 0x5adc8a, 0xef: 0xb48cff };
   function emit([, from, sf, kind, size, rssi, , lost, , to, hops, dbm, read]) {
     if (view !== "place" || kind === 0xec) return; // "got it" of the neighbours is only in the log
     const many = standing() > 0;
-    if ((kind === 0xe1 || kind === 0xe7) && !hops) waves.length = 0; // slowed down waves must not lag behind the talk
+    // Slowed down waves must not lag behind the talk: a new text or another business ends those before it.
+    if (!hops && kind !== 0xe2 && (kind === 0xe1 || kind === 0xe7 || waves[0]?.kind !== kind)) waves.length = 0;
     if (waves.length > (many ? 60 : sf ? 3 : 1)) return;
-    waves.push({ from, to, read, lost, rssi, sf, many, quiet: dbm < 10 && sf, paint: packetPaint[kind] ?? STONE, lasting: clamp(airtime(size, sf) * 0.008, 0.8, 2.6) * (many ? 0.4 : 1), t: 0 });
+    waves.push({ kind, from, to, read, lost, rssi, sf, many, quiet: dbm < 10 && sf, paint: packetPaint[kind] ?? STONE, lasting: clamp(airtime(size, sf) * 0.008, 0.8, 2.6) * (many ? 0.4 : 1), t: 0 });
   }
   // One frequency for both: the answer starts when the message has been read.
   function propagate(dt) {
@@ -926,7 +927,8 @@ export async function createStage(canvas, tags, board, values, screens, hooks) {
     target.half = wide() / 2;
     target.raise = 26 * Math.log10(Math.max(1, state.height / 1.5));
     target.land = view === "place" ? 1 : 0;
-    if (view === "board" && !parted && pose.open > 0.95) parted = true, fly(1.6);
+    if (view === "board" && !parted && pose.open > 0.95 && !flight) parted = 1;
+    if (view === "board" && parted === 1 && pose.lift > 0.45) parted = 2, fly(1.6);
     target.open = view === "board" || pose.lift > 0.1 ? 1 : view === "place" ? 0 : take;
     target.lift = view === "board" && parted ? 1 : 0;
     const celsius = state.radios[shown - 1].celsius;
@@ -1100,7 +1102,7 @@ export async function createStage(canvas, tags, board, values, screens, hooks) {
       framed = subject;
     },
     text(name, value) { if (labels[name].textContent !== value) labels[name].textContent = value; },
-    look(next) { view = next; parted = view === "board" && pose.open > 0.95; fly(); },
+    look(next) { view = next; parted = view === "board" && pose.open > 0.95 ? 1 : 0; fly(); },
     open(part) { take = part; if (view === "radio") fly(1.2); },
     side(value) { under = value; fly(1.1); },
     paint(value) { mode = value; },

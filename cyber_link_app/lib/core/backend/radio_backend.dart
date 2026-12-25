@@ -44,6 +44,7 @@ class RadioBackend extends ChangeNotifier {
   bool _online = false;
   bool _synced = false;
   int _unread = 0;
+  int _groupUnread = 0;
   int _sequence = 0;
 
   final List<RadioEvent> _events = <RadioEvent>[];
@@ -52,6 +53,8 @@ class RadioBackend extends ChangeNotifier {
   final _alerts = <String>[];
   List<String> get alerts => List.unmodifiable(_alerts.reversed);
   void Function()? onIncoming;
+  void Function()? onGroupIncoming;
+  void Function()? onSosIncoming;
   int? _rttMs;
   int _pollsOk = 0;
   int _pollsFailed = 0;
@@ -60,8 +63,11 @@ class RadioBackend extends ChangeNotifier {
   /// confirmation is waiting for its keys.
   int? _confirmedAt;
 
-  /// The second radio the queued messages are meant for.
+  /// The second radio the queued direct messages are meant for.
   String _peerKey = '';
+
+  /// The active group the queued group messages are meant for.
+  ({String name, int me})? _groupKey;
 
   /// Changes whenever the conversation is wiped, so that work started before
   /// (a slow GPS fix, for example) does not reach the next session.
@@ -85,12 +91,13 @@ class RadioBackend extends ChangeNotifier {
   /// Place on the card of the first message shown here; 0: nothing before it.
   int _first = 0;
   bool _loadingOlder = false;
+  bool _autoLoadingOlder = false;
   final Set<String> _urgent = <String>{};
   final Map<String, DateTime> _expires = <String, DateTime>{};
 
   /// Message given to the radio but not yet seen in its list. `confirmed` is
   /// false when the reply was lost and the radio may not have received it.
-  ({String id, String wire, bool confirmed})? _handed;
+  ({String id, String wire, bool group, bool confirmed})? _handed;
 
   Future<void>? _inFlight;
   int _commands = 0;
@@ -102,8 +109,17 @@ class RadioBackend extends ChangeNotifier {
   SessionState get session => _session;
   String? get notice => _notice;
   int get unreadCount => _unread;
-  List<ChatMessage> get messages => List.unmodifiable(_messages);
+  int get groupUnreadCount => _groupUnread;
+  int get totalUnreadCount => _unread + _groupUnread;
+  List<ChatMessage> get messages =>
+      List.unmodifiable(_messages.where((m) => !m.group));
+  List<ChatMessage> get groupMessages =>
+      List.unmodifiable(_messages.where((m) => m.group));
+  List<ChatMessage> get allMessages => List.unmodifiable(_messages);
+  List<ChatMessage> messagesFor({required bool group}) =>
+      group ? groupMessages : messages;
   bool get hasOlder => _first > 0;
+  bool get loadingOlder => _loadingOlder || _autoLoadingOlder;
   List<RadioEvent> get events => List.unmodifiable(_events.reversed);
   DateTime? get lastPoll => _lastPoll;
 
@@ -144,12 +160,20 @@ class RadioBackend extends ChangeNotifier {
       if (commandsBefore != _commands) return;
       if (!_online) _log('Связь с рацией есть');
       final changed = !_online || reply.body != _lastBody || _handed != null;
-      if (changed) _apply(NodeState.fromJson(jsonDecode(reply.body)));
+      var dropped = false;
+      if (changed) {
+        _apply(NodeState.fromJson(jsonDecode(reply.body)));
+      } else if (_session != SessionState.closed &&
+          _node?.group == null &&
+          _messages.any((m) => m.group && m.status == MessageStatus.queued)) {
+        _dropGroupQueue('Вы больше не в группе. Сообщение не отправлено.');
+        dropped = true;
+      }
       _failedPolls = 0;
       _online = true;
       _lastBody = _session == SessionState.closed ? null : reply.body;
       final expired = _removeExpired();
-      if (changed || expired) notifyListeners();
+      if (changed || dropped || expired) notifyListeners();
       await _sendNext();
     } on Exception {
       _pollsFailed++;
@@ -185,24 +209,48 @@ class RadioBackend extends ChangeNotifier {
       }
     }
     if (_session == SessionState.closed) {
-      next.messages.clear();
+      _node = next.withoutSecrets();
       return;
     }
     _merge(next.messages, next.older);
-    if (next.peerKey.isEmpty) return;
-    if (_peerKey.isNotEmpty && _peerKey != next.peerKey) _dropQueue();
-    _peerKey = next.peerKey;
+    if (next.peerKey.isNotEmpty) {
+      if (_peerKey.isNotEmpty && _peerKey != next.peerKey) _dropQueue();
+      _peerKey = next.peerKey;
+    }
+    final nextGroup = next.group;
+    if (nextGroup == null) {
+      if (_groupKey != null ||
+          _messages.any((m) => m.group && m.status == MessageStatus.queued)) {
+        _dropGroupQueue('Вы больше не в группе. Сообщение не отправлено.');
+      }
+      _groupKey = null;
+    } else {
+      final nextKey = (name: nextGroup.name, me: nextGroup.me);
+      if (_groupKey != null && _groupKey != nextKey) {
+        _dropGroupQueue('Группа сменилась. Проверьте, куда вы пишете.');
+      }
+      _groupKey = nextKey;
+    }
   }
 
   /// Another radio was paired: it must not get what was written to the old one.
   void _dropQueue() {
     for (final m in [..._messages]) {
-      if (m.status == MessageStatus.queued) {
+      if (!m.group && m.status == MessageStatus.queued) {
         _setStatus(
           m.id,
           MessageStatus.failed,
           error: 'Сопряжена другая рация. Проверьте, кому вы пишете.',
         );
+      }
+    }
+  }
+
+  /// The group disappeared or changed: queued messages must not go to another group.
+  void _dropGroupQueue(String reason) {
+    for (final m in [..._messages]) {
+      if (m.group && m.status == MessageStatus.queued) {
+        _setStatus(m.id, MessageStatus.failed, error: reason);
       }
     }
   }
@@ -230,6 +278,11 @@ class RadioBackend extends ChangeNotifier {
     if (next.lowBattery && !before.lowBattery) {
       _log('Низкий заряд батареи', warning: true);
     }
+    if (before.group == null && next.group != null) {
+      _log('Группа подключена');
+    } else if (before.group != null && next.group == null) {
+      _log('Вы вышли из группы или группа закрыта');
+    }
   }
 
   /// The radio's list only grows at the end and drops entries from the start.
@@ -247,7 +300,7 @@ class RadioBackend extends ChangeNotifier {
       if (!item.incoming) continue;
       if (_alerts.length == 32) _alerts.removeAt(0);
       _alerts.add(item.text);
-      if (_synced) onIncoming?.call();
+      if (_synced) (onSosIncoming ?? onIncoming)?.call();
     }
     _beacons = beacons;
 
@@ -260,7 +313,12 @@ class RadioBackend extends ChangeNotifier {
       // Nothing in common with the last answer. What came in between is on the
       // card: begin from here, and [loadOlder] brings it back in order.
       if (_window.isNotEmpty && older > 0) {
-        _messages.removeWhere((m) => m.nodeId != 0);
+        _messages.removeWhere(
+          (m) =>
+              m.status != MessageStatus.queued &&
+              m.id != _handed?.id &&
+              m.error == null,
+        );
       }
       _first = older;
     }
@@ -270,26 +328,43 @@ class RadioBackend extends ChangeNotifier {
       if (shift + index < _window.length) {
         final (previous, localId) = _window[shift + index];
         id = localId;
-        if (previous.status != item.status || (!previous.open && item.open)) {
-          _setStatus(id, item.status, open: item.open ? true : null);
+        if (previous.status != item.status ||
+            (!previous.open && item.open) ||
+            previous.got != item.got ||
+            previous.of != item.of) {
+          _setStatus(
+            id,
+            item.status,
+            open: item.open ? true : null,
+            got: item.got,
+            of: item.of,
+          );
         }
-      } else if (!item.incoming && _handed?.wire == item.text) {
+      } else if (!item.incoming &&
+          _handed?.wire == item.text &&
+          _handed?.group == item.group) {
         id = _handed!.id;
         _handed = null;
-        _setStatus(id, item.status, nodeId: item.id, open: item.open);
-      } else {
-        id = _add(
-          item.text,
+        _setStatus(
+          id,
           item.status,
-          incoming: item.incoming,
           nodeId: item.id,
-          old: item.old,
           open: item.open,
+          got: item.got,
+          of: item.of,
         );
+      } else {
+        id = _addFrom(item, old: item.old || !_synced);
         if (item.incoming && _synced) {
-          _unread++;
-          onIncoming?.call();
-          _log('Получено сообщение №${item.id}');
+          if (item.group) {
+            _groupUnread++;
+            onGroupIncoming?.call();
+            _log('Получено сообщение в группе №${item.id}');
+          } else {
+            _unread++;
+            onIncoming?.call();
+            _log('Получено сообщение №${item.id}');
+          }
         }
       }
       window.add((item, id));
@@ -312,6 +387,7 @@ class RadioBackend extends ChangeNotifier {
   Future<String?> loadOlder() async {
     if (_loadingOlder || !hasOlder) return null;
     _loadingOlder = true;
+    notifyListeners();
     final epoch = _epoch, before = _first;
     try {
       final reply = await _transport.post('/api/history', {
@@ -329,14 +405,8 @@ class RadioBackend extends ChangeNotifier {
           final shown = _messages;
           _messages = <ChatMessage>[];
           for (final item in NodeMessage.listFrom(page)) {
-            _add(
-              item.text,
-              item.status,
-              incoming: item.incoming,
-              nodeId: item.id,
-              old: true,
-              open: item.open,
-            );
+            if (item.beacon) continue;
+            _addFrom(item, old: true);
           }
           _messages.addAll(shown);
           _first = first;
@@ -351,6 +421,31 @@ class RadioBackend extends ChangeNotifier {
       return _noLink;
     } finally {
       _loadingOlder = false;
+      notifyListeners();
+    }
+  }
+
+  /// Loads up to [maxPages] older pages until the chosen chat has messages.
+  Future<String?> loadOlderFor({required bool group, int maxPages = 3}) async {
+    if (_loadingOlder || _autoLoadingOlder) return null;
+    _autoLoadingOlder = true;
+    notifyListeners();
+    final epoch = _epoch;
+    try {
+      for (var page = 0; page < maxPages; page++) {
+        if (_epoch != epoch ||
+            !hasOlder ||
+            messagesFor(group: group).isNotEmpty) {
+          return null;
+        }
+        final before = _first;
+        final error = await loadOlder();
+        if (error != null || _first == before) return error;
+      }
+      return null;
+    } finally {
+      _autoLoadingOlder = false;
+      notifyListeners();
     }
   }
 
@@ -374,30 +469,53 @@ class RadioBackend extends ChangeNotifier {
 
   Future<void> _sendNext() async {
     final node = _node;
-    if (_session == SessionState.closed || node == null || !node.e2ee) return;
+    if (_session == SessionState.closed || node == null) return;
     if (_handed != null ||
         node.messages.any((m) => m.status == MessageStatus.transmitting)) {
       return;
     }
-    final queued = _messages.where((m) => m.status == MessageStatus.queued);
+    final queued = _messages.where(
+      (m) =>
+          m.status == MessageStatus.queued &&
+          (m.group ? node.group != null : node.e2ee),
+    );
     if (queued.isEmpty) return;
     final item = queued.firstWhere(
       (m) => _urgent.contains(m.id),
       orElse: () => queued.first,
     );
-    _handed = (id: item.id, wire: item.wire, confirmed: false);
+    _handed = (
+      id: item.id,
+      wire: item.wire,
+      group: item.group,
+      confirmed: false,
+    );
     try {
-      final reply = await _transport.post('/api/send', {'msg': item.wire});
+      final reply = await _transport.post('/api/send', {
+        'msg': item.wire,
+        if (item.group) 'group': '1',
+      });
       if (_handed?.id != item.id) return; // history was wiped meanwhile
       if (_isOk(reply)) {
-        _log('Сообщение передано рации (${utf8Length(item.wire)} байт)');
-        _handed = (id: item.id, wire: item.wire, confirmed: true);
+        _log(
+          '${item.group ? 'Сообщение группы' : 'Сообщение'} передано рации '
+          '(${utf8Length(item.wire)} байт)',
+        );
+        _handed = (
+          id: item.id,
+          wire: item.wire,
+          group: item.group,
+          confirmed: true,
+        );
         _setStatus(item.id, MessageStatus.transmitting);
       } else {
         _handed = null;
         if (reply.code == 403) return _lostAccess();
         if (reply.body.contains('Ждём ACK')) return;
-        _setStatus(item.id, MessageStatus.failed, error: explainReply(reply));
+        final error = reply.code == 409 && reply.body.trim().isNotEmpty
+            ? reply.body.trim()
+            : explainReply(reply);
+        _setStatus(item.id, MessageStatus.failed, error: error);
       }
       notifyListeners();
     } on Exception {
@@ -411,10 +529,10 @@ class RadioBackend extends ChangeNotifier {
   static final RegExp _controls = RegExp(r'[\x00-\x1F\x7F-\x9F]+');
 
   final _tapClock = Stopwatch();
-  (String, String?, int)? _lastSend;
+  (String, String?, int, bool)? _lastSend;
 
-  bool _duplicate(String text, String? reply, int ttl) {
-    final key = (text, reply, ttl);
+  bool _duplicate(String text, String? reply, int ttl, bool group) {
+    final key = (text, reply, ttl, group);
     if (_lastSend == key && _tapClock.elapsedMilliseconds < 400) return true;
     _lastSend = key;
     _tapClock
@@ -428,10 +546,13 @@ class RadioBackend extends ChangeNotifier {
     ChatMessage? replyTo,
     int ttlSeconds = 0,
     bool urgent = false,
+    bool group = false,
   }) {
     if (_session == SessionState.closed) return;
     final clean = text.replaceAll(_controls, ' ').trim();
-    if (clean.isEmpty || _duplicate(clean, replyTo?.id, ttlSeconds)) return;
+    if (clean.isEmpty || _duplicate(clean, replyTo?.id, ttlSeconds, group)) {
+      return;
+    }
     final ttl = ttlSeconds > 0 ? '@TTL$ttlSeconds ' : '';
     final budget = textLimit - utf8Length(ttl);
     final reply = replyTo == null
@@ -443,13 +564,19 @@ class RadioBackend extends ChangeNotifier {
       _messages.removeWhere(
         (m) =>
             m.status == MessageStatus.queued &&
+            m.group == group &&
             _urgent.contains(m.id) &&
             m.field == null && // a medevac card is not an old alarm
             m.id != _handed?.id,
       );
     }
     for (final part in parts) {
-      final id = _add('$ttl$part', MessageStatus.queued, incoming: false);
+      final id = _add(
+        '$ttl$part',
+        MessageStatus.queued,
+        incoming: false,
+        group: group,
+      );
       if (urgent) _urgent.add(id);
     }
     notifyListeners();
@@ -464,12 +591,12 @@ class RadioBackend extends ChangeNotifier {
 
   /// Queues a check-in, poll, sketch or medevac. A part of one means nothing
   /// to the receiver, so it is never split: false when it does not fit.
-  bool sendField(String wire, {bool urgent = false}) {
+  bool sendField(String wire, {bool urgent = false, bool group = false}) {
     wire = wire.replaceAll(_controls, ' ');
     if (_session == SessionState.closed) return false;
     if (utf8Length(wire) > textLimit) return false;
-    if (_duplicate(wire, null, 0)) return true;
-    final id = _add(wire, MessageStatus.queued, incoming: false);
+    if (_duplicate(wire, null, 0, group)) return true;
+    final id = _add(wire, MessageStatus.queued, incoming: false, group: group);
     if (urgent) _urgent.add(id);
     notifyListeners();
     refresh();
@@ -477,14 +604,19 @@ class RadioBackend extends ChangeNotifier {
   }
 
   void retry(String id) {
-    if (!_messages.any((m) => m.id == id && m.status == MessageStatus.failed)) {
+    if (!_messages.any((m) => m.id == id && !m.incoming && m.status.canRetry)) {
       return;
     }
     // Untie the failed radio entry, or the next poll would fail it again.
     _window = <(NodeMessage, String)>[
       for (final (item, local) in _window) (item, local == id ? '' : local),
     ];
-    _setStatus(id, MessageStatus.queued);
+    _setStatus(
+      id,
+      MessageStatus.queued,
+      clearCounts: true,
+      createdAt: DateTime.now(),
+    );
     notifyListeners();
     refresh();
   }
@@ -534,14 +666,33 @@ class RadioBackend extends ChangeNotifier {
     _first = 0;
     _lastSend = null;
     _unread = 0;
+    _groupUnread = 0;
     notifyListeners();
   }
 
-  void markRead() {
-    if (_unread == 0) return;
-    _unread = 0;
+  void markRead({bool group = false}) {
+    if (group) {
+      if (_groupUnread == 0) return;
+      _groupUnread = 0;
+    } else {
+      if (_unread == 0) return;
+      _unread = 0;
+    }
     notifyListeners();
   }
+
+  String _addFrom(NodeMessage item, {required bool old}) => _add(
+    item.text,
+    item.status,
+    incoming: item.incoming,
+    nodeId: item.id,
+    old: old,
+    open: item.open,
+    group: item.group,
+    who: item.who,
+    got: item.got,
+    of: item.of,
+  );
 
   String _add(
     String wire,
@@ -550,6 +701,10 @@ class RadioBackend extends ChangeNotifier {
     int nodeId = 0,
     bool old = false,
     bool open = false,
+    bool group = false,
+    String? who,
+    int? got,
+    int? of,
   }) {
     final content = parseWire(wire);
     final message = ChatMessage(
@@ -562,6 +717,10 @@ class RadioBackend extends ChangeNotifier {
       nodeId: nodeId,
       old: old,
       open: open,
+      group: group,
+      who: who,
+      got: got,
+      of: of,
       quote: content.quote,
       geo: content.geo,
       ttlSeconds: content.ttlSeconds,
@@ -578,16 +737,23 @@ class RadioBackend extends ChangeNotifier {
     String? error,
     int? nodeId,
     bool? open,
+    int? got,
+    int? of,
+    DateTime? createdAt,
+    bool clearCounts = false,
   }) {
     final index = _messages.indexWhere((m) => m.id == id);
     if (index < 0) return;
     final previous = _messages[index].status;
     if (previous != status && !_messages[index].incoming) {
       final number = nodeId ?? _messages[index].nodeId;
+      final prefix = _messages[index].group ? 'Сообщение группы' : 'Сообщение';
       if (status == MessageStatus.delivered) {
-        _log('Сообщение №$number доставлено');
+        _log('$prefix №$number доставлено');
+      } else if (status == MessageStatus.partial) {
+        _log('$prefix №$number дошло не всем', warning: true);
       } else if (status == MessageStatus.failed) {
-        _log('Сообщение №$number не доставлено', warning: true);
+        _log('$prefix №$number не доставлено', warning: true);
       }
     }
     _messages[index] = _messages[index].withStatus(
@@ -595,13 +761,19 @@ class RadioBackend extends ChangeNotifier {
       error: error,
       nodeId: nodeId,
       open: open,
+      got: got,
+      of: of,
+      createdAt: createdAt,
+      clearCounts: clearCounts,
     );
     _startExpiry(_messages[index]);
   }
 
   void _startExpiry(ChatMessage message) {
     if (message.ttlSeconds == 0 ||
-        (!message.incoming && message.status != MessageStatus.delivered)) {
+        (!message.incoming &&
+            message.status != MessageStatus.delivered &&
+            message.status != MessageStatus.partial)) {
       return;
     }
     _expires[message.id] ??= DateTime.now().add(
@@ -687,7 +859,7 @@ class RadioBackend extends ChangeNotifier {
     _notice = null;
     _pin = null;
     _lastBody = null;
-    _node?.messages.clear();
+    _node = _node?.withoutSecrets();
     _wipe();
   }
 
@@ -704,6 +876,7 @@ class RadioBackend extends ChangeNotifier {
   void _wipe() {
     _epoch++;
     _peerKey = '';
+    _groupKey = null;
     _messages = <ChatMessage>[];
     _lastSend = null;
     _window = <(NodeMessage, String)>[];
@@ -714,6 +887,7 @@ class RadioBackend extends ChangeNotifier {
     _handed = null;
     _synced = false;
     _unread = 0;
+    _groupUnread = 0;
     // The log would tell someone who forced the duress code what came before.
     _events.clear();
     _alerts.clear();
@@ -729,6 +903,40 @@ class RadioBackend extends ChangeNotifier {
       error == null
           ? 'Запущено сопряжение (${nearby ? 'Wi-Fi 2,4 ГГц' : 'радио 433 МГц'})'
           : 'Сопряжение не запущено: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  Future<String?> resumeLink() async {
+    final error = await _command('/api/pair', {'mode': 'resume'});
+    _log(
+      error == null
+          ? 'Запущено восстановление связи со второй рацией'
+          : 'Не удалось восстановить связь: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  Future<String?> setWifiSettings({
+    required String ssid,
+    required String password,
+    required int idleMinutes,
+  }) async {
+    final error = await _command('/api/wifi', {
+      'ssid': ssid,
+      'pass': password,
+      'idle': '$idleMinutes',
+    });
+    _log(
+      error == null
+          ? 'Настройки Wi-Fi рации обновлены'
+          : 'Не удалось обновить настройки Wi-Fi: $error',
       warning: error != null,
     );
     _lastBody = null;
@@ -832,6 +1040,109 @@ class RadioBackend extends ChangeNotifier {
     return error;
   }
 
+  Future<String?> _people(String path, Map<String, String> fields) async {
+    final error = await _command(path, fields);
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  /// The friend gets it over the radio, others when they look for the number.
+  Future<String?> setNick(String nick) => _people('/api/radio', {'nick': nick});
+
+  Future<String?> findRadio(String number) =>
+      _people('/api/find', {'do': 'find', 'no': number});
+
+  /// Asks the found radio to pair.
+  Future<String?> callFound() => _people('/api/find', {'do': 'call'});
+
+  Future<String?> answerCall({required bool accept}) =>
+      _people('/api/find', {'do': accept ? 'accept' : 'decline'});
+
+  Future<String?> createGroup(String name, String myName) async {
+    final nameErr = validateGroupName(name);
+    if (nameErr != null) return nameErr;
+    final meErr = validateGroupName(myName);
+    if (meErr != null) return meErr;
+    final error = await _command('/api/group', {
+      'do': 'create',
+      'name': name.trim(),
+      'me': myName.trim(),
+    });
+    _log(
+      error == null ? 'Группа создана' : 'Не удалось создать группу: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  Future<String?> inviteToGroup(String memberName) async {
+    final nameErr = validateGroupName(memberName);
+    if (nameErr != null) return nameErr;
+    final error = await _command('/api/group', {
+      'do': 'invite',
+      'name': memberName.trim(),
+    });
+    _log(
+      error == null
+          ? 'Приглашение в группу отправлено'
+          : 'Не удалось пригласить в группу: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  Future<String?> answerInvite({required bool accept}) async {
+    final error = await _command('/api/group', {
+      'do': accept ? 'accept' : 'decline',
+    });
+    _log(
+      error == null
+          ? (accept
+                ? 'Приглашение в группу принято'
+                : 'Приглашение в группу отклонено')
+          : 'Не удалось ответить на приглашение: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  Future<String?> removeFromGroup(int memberIndex) async {
+    if (memberIndex < 0 || memberIndex > 7) {
+      return 'Неверный номер участника.';
+    }
+    final error = await _command('/api/group', {
+      'do': 'remove',
+      'name': '$memberIndex',
+    });
+    _log(
+      error == null
+          ? 'Участник №$memberIndex исключён из группы'
+          : 'Не удалось исключить участника: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
+  Future<String?> leaveGroup() async {
+    final error = await _command('/api/group', {'do': 'leave'});
+    _log(
+      error == null ? 'Выход из группы' : 'Не удалось выйти из группы: $error',
+      warning: error != null,
+    );
+    _lastBody = null;
+    await _refreshNow();
+    return error;
+  }
+
   Future<String?> setSilent({required bool silent}) =>
       _command('/api/stealth', {'silent': silent ? '1' : '0'});
 
@@ -853,9 +1164,18 @@ class RadioBackend extends ChangeNotifier {
     try {
       final reply = await _transport.post(path, fields);
       if (reply.code == 409 &&
-          (path == '/api/sos' || path == '/api/radio') &&
+          (path == '/api/sos' ||
+              path == '/api/radio' ||
+              path == '/api/group' ||
+              path == '/api/find' ||
+              path == '/api/pair') &&
           reply.body.trim().isNotEmpty) {
-        return reply.body;
+        return reply.body.trim();
+      }
+      if (reply.code == 400 &&
+          path == '/api/wifi' &&
+          reply.body.trim().isNotEmpty) {
+        return reply.body.trim();
       }
       if (reply.code == 403 &&
           path != '/api/pin' &&

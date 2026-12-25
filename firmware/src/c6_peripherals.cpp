@@ -1,6 +1,10 @@
 #include "c6_peripherals.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+
+#include "chat_protocol.h"
 
 #ifdef ESP_PLATFORM
 #include "driver/gpio.h"
@@ -19,54 +23,6 @@ int wrap_index(int cur, int delta, int count) {
     int next = (cur + delta) % count;
     if (next < 0) next += count;
     return next;
-}
-
-bool pop_last_utf8(std::string& s) {
-    if (s.empty()) return false;
-    while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0U) == 0x80U) {
-        s.pop_back();
-    }
-    if (!s.empty()) s.pop_back();
-    return true;
-}
-
-std::string utf8_tail_codepoints(const std::string& s, size_t max_cp) {
-    std::vector<size_t> starts;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if ((static_cast<unsigned char>(s[i]) & 0xC0U) != 0x80U) starts.push_back(i);
-    }
-    if (starts.size() <= max_cp) return s;
-    return s.substr(starts[starts.size() - max_cp]);
-}
-
-constexpr char kPinWheel[] = "0123456789<";
-constexpr int kPinWheelCount = 11;
-
-constexpr const char* kQuickMessages[] = {
-    "На связи, ОК",
-    "Принял +",
-    "Жду на точке",
-    "Выдвигаюсь",
-    "Нужна помощь!",
-    "Проверка связи 433"
-};
-constexpr int kQuickMsgCount = 6;
-constexpr int kMenuItemCount = 16;
-
-constexpr const char* kComposeGlyphs[] = {
-    " ", "А", "Б", "В", "Г", "Д", "Е", "Ё", "Ж", "З", "И", "Й", "К", "Л", "М", "Н", "О", "П",
-    "Р", "С", "Т", "У", "Ф", "Х", "Ц", "Ч", "Ш", "Щ", "Ъ", "Ы", "Ь", "Э", "Ю", "Я",
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", ",", "!", "?", "-", "<", ">"
-};
-constexpr int kComposeGlyphCount = static_cast<int>(sizeof(kComposeGlyphs) / sizeof(kComposeGlyphs[0]));
-
-std::string pad4(const std::string& digits, bool mask) {
-    std::string out;
-    for (size_t i = 0; i < 4; ++i) {
-        if (i < digits.size()) out.push_back(mask ? '*' : digits[i]);
-        else out.push_back('_');
-    }
-    return out;
 }
 
 } // namespace
@@ -209,11 +165,6 @@ BatteryReading BatteryMonitor::update(int adc_pin_mv, bool chrg_active_low) {
         initialized_ = false;
         ema_mv_ = 0;
         low_battery_ = false;
-        r.present = false;
-        r.charging = false;
-        r.low_battery = false;
-        r.vbat_mv = 0;
-        r.percent = 0;
         r.badge = "USB";
         last_ = r;
         return r;
@@ -244,40 +195,11 @@ BatteryReading BatteryMonitor::update(int adc_pin_mv, bool chrg_active_low) {
     const unsigned volts = static_cast<unsigned>(r.vbat_mv >= 0 ? r.vbat_mv / 1000 : 0);
     const unsigned centivolts = static_cast<unsigned>(r.vbat_mv >= 0 ? (r.vbat_mv % 1000) / 10 : 0);
     char buf[48];
-    if (r.charging) {
-        std::snprintf(buf, sizeof(buf), "CHG %u%% %u.%02uV",
-                      static_cast<unsigned>(r.percent), volts, centivolts);
-    } else if (r.low_battery) {
-        std::snprintf(buf, sizeof(buf), "LOW %u%% %u.%02uV",
-                      static_cast<unsigned>(r.percent), volts, centivolts);
-    } else {
-        std::snprintf(buf, sizeof(buf), "%u%% %u.%02uV",
-                      static_cast<unsigned>(r.percent), volts, centivolts);
-    }
+    std::snprintf(buf, sizeof(buf), "%s%u%% %u.%02uV", r.charging ? "CHG " : r.low_battery ? "LOW " : "",
+                  static_cast<unsigned>(r.percent), volts, centivolts);
     r.badge = buf;
     last_ = r;
     return r;
-}
-
-std::string BatteryMonitor::format_header_line(uint8_t node_id, const BatteryReading& reading) {
-    char prefix[32];
-    std::snprintf(prefix, sizeof(prefix), "Cyber-Link #%u ", static_cast<unsigned>(node_id));
-    if (!reading.present) {
-        return std::string(prefix) + "ПИТ: USB";
-    }
-    // Keep total <= 28 glyphs on ST7789 172px portrait (6px per glyph).
-    std::string line = std::string(prefix) + reading.badge;
-    if (line.size() > 28) {
-        char compact[64];
-        const unsigned volts = static_cast<unsigned>(reading.vbat_mv >= 0 ? reading.vbat_mv / 1000 : 0);
-        const unsigned decivolts = static_cast<unsigned>(reading.vbat_mv >= 0 ? (reading.vbat_mv % 1000) / 100 : 0);
-        std::snprintf(compact, sizeof(compact), "Cyber-Link #%u %s%u%% %u.%uV",
-                      static_cast<unsigned>(node_id),
-                      reading.charging ? "+" : (reading.low_battery ? "!" : ""),
-                      static_cast<unsigned>(reading.percent), volts, decivolts);
-        return compact;
-    }
-    return line;
 }
 
 void HandheldUi::reset_pin_entry() {
@@ -285,7 +207,107 @@ void HandheldUi::reset_pin_entry() {
     pin_wheel_idx_ = 0;
     pin1_.clear();
     pin2_.clear();
-    pin_error_.clear();
+    pin_same_ = false;
+}
+
+int HandheldUi::pin_entered_count() const {
+    return static_cast<int>((pin_stage_ == 0 ? pin1_ : pin2_).size());
+}
+
+char HandheldUi::pin_wheel_char() const {
+    return menu::pin_wheel[pin_wheel_idx_];
+}
+
+uint16_t HandheldUi::sos_confirm_left_ms(uint32_t now_ms) const {
+    if (!confirm_sos_) return 0;
+    const uint32_t elapsed = now_ms - sos_prompt_ms_;
+    return elapsed < 5000 ? static_cast<uint16_t>(5000 - elapsed) : 0;
+}
+
+OneButton::Step OneButton::update(bool pressed, uint32_t now_ms) {
+    if (pressed) {
+        if (!down_) since_ = now_ms;
+        down_ = true;
+        const uint32_t ms = now_ms - since_;
+        held_ = ms < 35 ? Step::None : ms < ok_ms ? Step::Next : ms < back_ms ? Step::Ok : ms < hold_ms ? Step::Back : Step::Hold;
+        return Step::None;
+    }
+    const Step done = down_ ? held_ : Step::None;
+    down_ = false;
+    held_ = Step::None;
+    return done;
+}
+
+const char* HandheldUi::hint(const UiContext& ctx, OneButton::Step step) const {
+    const bool pin = ctx.vault_state == UiVaultState::Locked || ctx.vault_state == UiVaultState::Uninitialized;
+    switch (step) {
+    case OneButton::Step::Next: return "Дальше";
+    case OneButton::Step::Ok:
+        return pin || dialing_ ? "Ввести" : ctx.waiting_sas ? "Да" : !ctx.invite.empty() || ctx.call ? "Принять"
+               : ctx.find == chat::Search::State::Found ? "Связать" : ctx.find == chat::Search::State::Silent ? "Ещё раз" : composing_ ? "Вставить" : reading_ ? "Дальше" : ctx.mitm ? "Пара 2.4 ГГц" : "Выбрать";
+    case OneButton::Step::Back:
+        return pin ? "Телефон" : ctx.waiting_sas ? "Нет" : !ctx.invite.empty() || ctx.call ? "Отказ" : composing_ || dialing_ ? "Стереть"
+               : reading_ || ctx.mitm || ctx.find != chat::Search::State::Idle ? "Закрыть" : "Телефон";
+    case OneButton::Step::Hold: return composing_ ? naming_ ? "Сохранить" : "Отправить" : ctx.waiting_sas || !ctx.invite.empty() || ctx.call || reading_ || dialing_ ? "Отпустите" : "SOS";
+    case OneButton::Step::None: break;
+    }
+    return "";
+}
+
+void HandheldUi::sent() {
+    composing_ = false;
+    compose_buf_.clear();
+}
+
+// The digits are turned and pressed one by one. One PIN opens the radio; `setup`: two different ones make it ready.
+UiAction HandheldUi::enter_pin(bool setup, int8_t enc_delta, ButtonEvent enc_sw, ButtonEvent pair_btn) {
+    pin_wheel_idx_ = wrap_index(pin_wheel_idx_, enc_delta, menu::pin_wheel_count);
+    std::string& target = pin_stage_ == 0 ? pin1_ : pin2_;
+    const bool pressed = enc_sw == ButtonEvent::ShortPress, erase = pin_wheel_char() == '<';
+    if (pair_btn == ButtonEvent::ShortPress || (pressed && erase)) {
+        if (!target.empty()) target.pop_back();
+        return {};
+    }
+    if (!pressed) return {};
+    pin_same_ = false;
+    target.push_back(pin_wheel_char());
+    if (target.size() < 4) return {};
+    if (setup && pin_stage_ == 0) {
+        pin_stage_ = 1;
+        pin_wheel_idx_ = 0;
+        return {};
+    }
+    if (setup && pin2_ == pin1_) {
+        pin_same_ = true;
+        pin2_.clear();
+        return {};
+    }
+    const UiAction act{setup ? UiAction::Kind::ProvisionPins : UiAction::Kind::UnlockPin, pin1_, pin2_};
+    reset_pin_entry();
+    return act;
+}
+
+// The number of a radio, turned like a PIN but shown. After the last digit the search begins.
+UiAction HandheldUi::dial(int8_t enc_delta, ButtonEvent enc_sw, ButtonEvent pair_btn) {
+    pin_wheel_idx_ = wrap_index(pin_wheel_idx_, enc_delta, menu::pin_wheel_count);
+    const bool pressed = enc_sw == ButtonEvent::ShortPress;
+    if (pair_btn == ButtonEvent::ShortPress || (pressed && pin_wheel_char() == '<')) {
+        if (dialed_.empty()) dialing_ = false;
+        else dialed_.pop_back();
+    } else if (pressed) {
+        dialed_.push_back(pin_wheel_char());
+    }
+    if (dialed_.size() < 4) return {};
+    dialing_ = false;
+    return {UiAction::Kind::Find, dialed_, ""};
+}
+
+// The end of writing: a text goes to the friend, a nick is kept here and may be empty.
+UiAction HandheldUi::text_done() {
+    if (naming_) return {UiAction::Kind::SetNick, compose_buf_, ""};
+    if (!compose_buf_.empty()) return {UiAction::Kind::SendText, compose_buf_, ""};
+    composing_ = false;
+    return {};
 }
 
 UiAction HandheldUi::step(const UiContext& ctx, int8_t enc_delta,
@@ -296,14 +318,14 @@ UiAction HandheldUi::step(const UiContext& ctx, int8_t enc_delta,
     if (ctx.vault_state != prev_vault_state_) {
         confirm_sos_ = false;
         prev_vault_state_ = ctx.vault_state;
-        composing_ = false;
+        composing_ = reading_ = dialing_ = false;
         compose_buf_.clear();
         reset_pin_entry();
         if (ctx.vault_state == UiVaultState::Armed || ctx.vault_state == UiVaultState::DecoyMode) {
-            menu_idx_ = ctx.e2ee_active ? 0 : 7;
+            menu_idx_ = ctx.e2ee_active ? 0 : menu::PairNear;
         }
     }
-    if (ctx.e2ee_active && !prev_e2ee_active_ && !composing_) {
+    if (ctx.e2ee_active && !prev_e2ee_active_ && !composing_ && !reading_) {
         menu_idx_ = 0;
     }
     prev_e2ee_active_ = ctx.e2ee_active;
@@ -313,13 +335,16 @@ UiAction HandheldUi::step(const UiContext& ctx, int8_t enc_delta,
     }
 
     const bool pin_screen = ctx.vault_state == UiVaultState::Locked || ctx.vault_state == UiVaultState::Uninitialized;
-    const bool sos_control = pin_screen || (!ctx.waiting_sas && !composing_ && menu_idx_ == 15);
+    const bool sos_control = pin_screen || (!ctx.waiting_sas && ctx.invite.empty() && !ctx.call && !composing_ && !reading_ && !dialing_);
     if (!sos_control || ctx.sos || ctx.now_ms - sos_prompt_ms_ >= 5000) confirm_sos_ = false;
     if (confirm_sos_ && (enc_delta || pair_btn != ButtonEvent::None || enc_sw == ButtonEvent::ShortPress)) {
         confirm_sos_ = false;
         return act;
     }
     if (sos_control && enc_sw == ButtonEvent::LongPress && !enc_delta && pair_btn == ButtonEvent::None) {
+        const bool there = pin_screen || menu_idx_ == menu::Sos;
+        if (!pin_screen) menu_idx_ = menu::Sos;
+        if (ctx.sos && !there) return act; // only shows it: a running call for help is not ended from somewhere else
         if (ctx.sos || confirm_sos_) {
             confirm_sos_ = false;
             act.kind = UiAction::Kind::ToggleSos;
@@ -331,78 +356,13 @@ UiAction HandheldUi::step(const UiContext& ctx, int8_t enc_delta,
     }
 
     // A radio without the knob: the PIN is entered on the phone.
-    if ((ctx.vault_state == UiVaultState::Uninitialized || ctx.vault_state == UiVaultState::Locked) &&
-        pair_btn == ButtonEvent::LongPress) {
+    if (pin_screen && pair_btn == ButtonEvent::LongPress) {
         act.kind = UiAction::Kind::ToggleWifi;
         return act;
     }
 
-    // 1. Boot-time PIN provisioning (Normal PIN + Duress PIN) without PC.
-    if (ctx.vault_state == UiVaultState::Uninitialized) {
-        if (enc_delta != 0) {
-            pin_wheel_idx_ = wrap_index(pin_wheel_idx_, enc_delta, kPinWheelCount);
-        }
-        std::string& target = (pin_stage_ == 0) ? pin1_ : pin2_;
-        if (pair_btn == ButtonEvent::ShortPress) {
-            if (!target.empty()) target.pop_back();
-            return act;
-        }
-        if (enc_sw == ButtonEvent::ShortPress) {
-            const char ch = kPinWheel[pin_wheel_idx_];
-            if (ch == '<') {
-                if (!target.empty()) target.pop_back();
-            } else if (target.size() < 4) {
-                pin_error_.clear();
-                target.push_back(ch);
-                if (target.size() == 4) {
-                    if (pin_stage_ == 0) {
-                        pin_stage_ = 1;
-                        pin2_.clear();
-                        pin_wheel_idx_ = 0;
-                    } else if (pin2_ == pin1_) {
-                        pin_error_ = "ДУР!=PIN1";
-                        pin2_.clear();
-                    } else {
-                        act.kind = UiAction::Kind::ProvisionPins;
-                        act.arg1 = pin1_;
-                        act.arg2 = pin2_;
-                        reset_pin_entry();
-                        return act;
-                    }
-                }
-            }
-        }
-        return act;
-    }
+    if (pin_screen) return enter_pin(ctx.vault_state == UiVaultState::Uninitialized, enc_delta, enc_sw, pair_btn);
 
-    // 2. Normal boot masked PIN unlock.
-    if (ctx.vault_state == UiVaultState::Locked) {
-        if (enc_delta != 0) {
-            pin_wheel_idx_ = wrap_index(pin_wheel_idx_, enc_delta, kPinWheelCount);
-        }
-        if (pair_btn == ButtonEvent::ShortPress) {
-            if (!pin1_.empty()) pin1_.pop_back();
-            return act;
-        }
-        if (enc_sw == ButtonEvent::ShortPress) {
-            const char ch = kPinWheel[pin_wheel_idx_];
-            if (ch == '<') {
-                if (!pin1_.empty()) pin1_.pop_back();
-            } else if (pin1_.size() < 4) {
-                pin1_.push_back(ch);
-                if (pin1_.size() == 4) {
-                    act.kind = UiAction::Kind::UnlockPin;
-                    act.arg1 = pin1_;
-                    pin1_.clear();
-                    pin_wheel_idx_ = 0;
-                    return act;
-                }
-            }
-        }
-        return act;
-    }
-
-    // 3. Zero-TOFU 6-digit SAS verification prompt.
     if (ctx.waiting_sas) {
         if (enc_sw == ButtonEvent::ShortPress) {
             act.kind = UiAction::Kind::ConfirmSas;
@@ -412,45 +372,71 @@ UiAction HandheldUi::step(const UiContext& ctx, int8_t enc_delta,
         return act;
     }
 
-    // 4. Rotary Cyrillic/ASCII Text Composer.
+    if (!ctx.invite.empty() && (enc_sw == ButtonEvent::ShortPress || pair_btn == ButtonEvent::ShortPress)) {
+        act.kind = enc_sw == ButtonEvent::ShortPress ? UiAction::Kind::AcceptGroup : UiAction::Kind::DeclineGroup;
+        return act;
+    }
+
+    if (ctx.call && (enc_sw == ButtonEvent::ShortPress || pair_btn == ButtonEvent::ShortPress)) {
+        act.kind = enc_sw == ButtonEvent::ShortPress ? UiAction::Kind::AcceptCall : UiAction::Kind::DeclineCall;
+        return act;
+    }
+
+    if (dialing_) return dial(enc_delta, enc_sw, pair_btn);
+
+    if (ctx.find != chat::Search::State::Idle && !composing_ && !reading_) {
+        if (pair_btn == ButtonEvent::ShortPress) act.kind = UiAction::Kind::CloseFind;
+        else if (enc_sw != ButtonEvent::ShortPress) return act;
+        else if (ctx.find == chat::Search::State::Found) act.kind = UiAction::Kind::CallFound;
+        else if (ctx.find == chat::Search::State::Silent) act = {UiAction::Kind::Find, ctx.find_number, ""};
+        return act;
+    }
+
+    // The texts on the screen of the radio, page after page, the newest first.
+    if (reading_) {
+        const auto pages = [&] { return ctx.pages_of ? ctx.pages_of(read_at_) : 1; };
+        const bool next = enc_sw == ButtonEvent::ShortPress;
+        if (pair_btn == ButtonEvent::ShortPress || read_at_ >= ctx.read_total) reading_ = false;
+        for (int steps = next ? 1 : enc_delta; steps > 0 && reading_; --steps) {
+            if (read_page_ + 1 < pages()) ++read_page_;
+            else if (read_at_ + 1 < ctx.read_total) ++read_at_, read_page_ = 0;
+            else if (next) reading_ = false;
+        }
+        for (int steps = next ? 0 : enc_delta; steps < 0 && reading_; ++steps) {
+            if (read_page_ > 0) --read_page_;
+            else if (read_at_ > 0) --read_at_, read_page_ = std::max(0, pages() - 1);
+        }
+        return act;
+    }
+
     if (composing_) {
+        const auto& keys = naming_ ? menu::nick_keys : menu::text_keys;
         if (enc_delta != 0) {
-            compose_idx_ = wrap_index(compose_idx_, enc_delta, kComposeGlyphCount);
+            compose_idx_ = wrap_index(compose_idx_, enc_delta, keys.stops());
         }
         if (pair_btn == ButtonEvent::ShortPress) {
-            if (!pop_last_utf8(compose_buf_)) {
-                composing_ = false;
-            }
+            if (!chat::pop_utf8_codepoint(compose_buf_)) composing_ = false;
             return act;
         }
-        if (enc_sw == ButtonEvent::LongPress) {
-            if (!compose_buf_.empty()) {
-                act.kind = UiAction::Kind::SendText;
-                act.arg1 = compose_buf_;
-                compose_buf_.clear();
-            }
-            composing_ = false;
-            return act;
-        }
+        if (enc_sw == ButtonEvent::LongPress) return text_done();
         if (enc_sw == ButtonEvent::ShortPress) {
-            const std::string glyph = kComposeGlyphs[compose_idx_];
-            if (glyph == "<") {
-                if (!pop_last_utf8(compose_buf_)) composing_ = false;
-            } else if (glyph == ">") {
-                if (!compose_buf_.empty()) {
-                    act.kind = UiAction::Kind::SendText;
-                    act.arg1 = compose_buf_;
-                    compose_buf_.clear();
-                }
-                composing_ = false;
-            } else if (compose_buf_.size() + glyph.size() <= 160) {
-                compose_buf_ += glyph;
+            if (compose_idx_ == keys.erase()) {
+                if (!chat::pop_utf8_codepoint(compose_buf_)) composing_ = false;
+            } else if (compose_idx_ == keys.send()) {
+                return text_done();
+            } else if (compose_buf_.size() + std::strlen(keys.letter[compose_idx_]) <= (naming_ ? chat::max_nick : 160)) {
+                compose_buf_ += keys.letter[compose_idx_];
             }
         }
         return act;
     }
 
-    // 5. Active Tactical Carousel Menu + Dedicated PAIR/BOOT button shortcuts.
+    if (ctx.mitm) { // the alarm offers to pair again at arm's length
+        if (enc_sw == ButtonEvent::ShortPress) act.kind = UiAction::Kind::PairProximity;
+        else if (pair_btn == ButtonEvent::ShortPress) act.kind = UiAction::Kind::CancelPair;
+        return act;
+    }
+
     if (pair_btn == ButtonEvent::ShortPress) {
         act.kind = UiAction::Kind::PairProximity;
         return act;
@@ -461,81 +447,43 @@ UiAction HandheldUi::step(const UiContext& ctx, int8_t enc_delta,
     }
 
     if (enc_delta != 0) {
-        menu_idx_ = wrap_index(menu_idx_, enc_delta, kMenuItemCount);
+        menu_idx_ = wrap_index(menu_idx_, enc_delta, menu::Count - (ctx.group.empty() ? 1 : 0));
     }
     if (enc_sw == ButtonEvent::ShortPress) {
-        if (menu_idx_ >= 0 && menu_idx_ < kQuickMsgCount) {
-            act.kind = UiAction::Kind::SendText;
-            act.arg1 = kQuickMessages[menu_idx_];
-        } else if (menu_idx_ == 6) {
+        using Kind = UiAction::Kind;
+        switch (menu_idx_) {
+        case menu::Write:
+        case menu::Nick:
             composing_ = true;
-            compose_buf_.clear();
-            compose_idx_ = 1; // 'А'
-        } else if (menu_idx_ == 7) {
-            act.kind = UiAction::Kind::PairProximity;
-        } else if (menu_idx_ == 8) {
-            act.kind = UiAction::Kind::PairRadio;
-        } else if (menu_idx_ == 9) {
-            act.kind = UiAction::Kind::ToggleWifi;
-        } else if (menu_idx_ == 10) {
-            act.kind = UiAction::Kind::HotSwapPod;
-        } else if (menu_idx_ == 11) {
-            act.kind = UiAction::Kind::ToggleSilent;
-        } else if (menu_idx_ == 12) {
-            act.kind = UiAction::Kind::Lock;
-        } else if (menu_idx_ == 13) {
-            act.kind = UiAction::Kind::ShowQr;
-        } else if (menu_idx_ == 14) {
-            act.kind = UiAction::Kind::ToggleRange;
+            naming_ = menu_idx_ == menu::Nick;
+            compose_buf_ = naming_ ? ctx.nick : "";
+            compose_idx_ = naming_ ? 10 : 1; // 'A' and 'А'
+            break;
+        case menu::Find:
+            dialing_ = true;
+            dialed_.clear();
+            pin_wheel_idx_ = 0;
+            break;
+        case menu::Read:
+            reading_ = ctx.read_total > 0;
+            read_at_ = read_page_ = 0;
+            break;
+        case menu::PairNear: act.kind = Kind::PairProximity; break;
+        case menu::PairRadio: act.kind = Kind::PairRadio; break;
+        case menu::Wifi: act.kind = Kind::ToggleWifi; break;
+        case menu::Pod: act.kind = Kind::HotSwapPod; break;
+        case menu::Sound: act.kind = Kind::ToggleSilent; break;
+        case menu::Lock: act.kind = Kind::Lock; break;
+        case menu::Phone: act.kind = Kind::ShowQr; break;
+        case menu::Range: act.kind = Kind::ToggleRange; break;
+        case menu::Target: act.kind = Kind::ToggleTarget; break;
+        case menu::Sos: break; // only a long press
+        default:
+            act.kind = Kind::SendText;
+            act.arg1 = menu::phrase[menu_idx_];
         }
     }
     return act;
-}
-
-std::string HandheldUi::footer_line(const UiContext& ctx) const {
-    if (confirm_sos_ && !ctx.sos && ctx.now_ms - sos_prompt_ms_ < 5000) return "Включить SOS? ещё раз удерж. OK";
-    if (ctx.vault_state == UiVaultState::Zeroized) {
-        return "КЛЮЧИ СТЁРТЫ: перезагрузка";
-    }
-    if (ctx.vault_state == UiVaultState::Uninitialized) {
-        const char sym = kPinWheel[pin_wheel_idx_];
-        if (pin_stage_ == 0) {
-            return "PIN1:[" + pad4(pin1_, false) + "] в:" + sym + " OK=ввод";
-        }
-        if (!pin_error_.empty() && pin2_.empty()) {
-            return pin_error_ + "! выб:" + sym + " OK=ввод";
-        }
-        return "ДУР:[" + pad4(pin2_, false) + "] в:" + sym + " OK=ввод";
-    }
-    if (ctx.vault_state == UiVaultState::Locked) {
-        const char sym = kPinWheel[pin_wheel_idx_];
-        return "PIN:[" + pad4(pin1_, true) + "] " + sym + (ctx.sos ? " стоп SOS:долг.OK" : " SOS:долг.OK");
-    }
-    if (ctx.waiting_sas) {
-        return "SAS " + ctx.sas_code + ": OK=да PAIR=нет";
-    }
-    if (composing_) {
-        const std::string glyph = kComposeGlyphs[compose_idx_];
-        const std::string disp = (glyph == " ") ? "_" : glyph;
-        return "Т:" + utf8_tail_codepoints(compose_buf_, 10) + "[" + disp + "] >отп <ст";
-    }
-    if (menu_idx_ >= 0 && menu_idx_ < kQuickMsgCount) {
-        return std::string("> ") + kQuickMessages[menu_idx_] + " [OK]";
-    }
-    switch (menu_idx_) {
-    case 6: return "[Набор текста...] [OK]";
-    case 7: return "[Спарить 2.4 ГГц] [OK]";
-    case 8: return "[Спарить 433 МГц] [OK]";
-    case 9: return ctx.wifi_ap_on ? "[Wi-Fi чат: ВКЛ] [OK]" : "[Wi-Fi чат: ВЫКЛ] [OK]";
-    case 10: return "[Смена Radio Pod] [OK]";
-    case 11: return ctx.stealth_silent ? "[Звук: ТИХИЙ] [OK]" : "[Звук: ВКЛ] [OK]";
-    case 12: return "[Заблокировать] [OK]";
-    case 13: return "[QR для телефона] [OK]";
-    case 14: return ctx.range_far ? "[Дальность: БОЛЬШЕ] [OK]" : "[Дальность: ОБЫЧ] [OK]";
-    case 15: return ctx.sos ? "[Стоп SOS] удерж. OK" : "[Открытый SOS] удерж. OK";
-    default: break;
-    }
-    return "Готов";
 }
 
 #ifdef ESP_PLATFORM
@@ -691,6 +639,10 @@ void hw_poll_inputs(uint32_t now_ms, int8_t& enc_delta_out,
     const bool pair = gpio_get_level(static_cast<gpio_num_t>(RED_PAIR_BTN_GPIO)) == 0;
     enc_sw_out = hw_sw.update(sw, now_ms);
     pair_btn_out = hw_pair.update(pair, now_ms);
+}
+
+bool hw_pair_pressed() {
+    return hw_ready && gpio_get_level(static_cast<gpio_num_t>(RED_PAIR_BTN_GPIO)) == 0;
 }
 
 bool hw_is_charging() {

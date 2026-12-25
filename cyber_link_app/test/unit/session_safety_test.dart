@@ -33,7 +33,13 @@ class _Scripted implements NodeTransport {
   int cardCode = 200;
   int radioCode = 200;
   String radioBody = 'OK';
+  int pairCode = 200;
+  String pairBody = 'OK';
+  int wifiCode = 200;
+  String wifiBody = 'OK';
   bool historyOpen = false;
+  List<Map<String, Object?>>? customHistoryPage;
+  int? customHistoryFirst;
   final List<String> posts = <String>[];
   final List<(String, Map<String, String>)> requests =
       <(String, Map<String, String>)>[];
@@ -51,10 +57,27 @@ class _Scripted implements NodeTransport {
     if (path == '/api/radio') {
       return (code: radioCode, body: radioBody);
     }
+    if (path == '/api/pair') {
+      return (code: pairCode, body: pairBody);
+    }
+    if (path == '/api/wifi') {
+      return (code: wifiCode, body: wifiBody);
+    }
     if (path == '/api/sos' && !state.containsKey('sos')) {
       return (code: 409, body: 'refused');
     }
     if (path == '/api/history') {
+      if (customHistoryPage != null) {
+        return (
+          code: cardCode,
+          body: cardCode == 200
+              ? jsonEncode(<String, Object?>{
+                  'first': customHistoryFirst ?? 0,
+                  'msgs': customHistoryPage,
+                })
+              : 'Карта не отвечает',
+        );
+      }
       final before = int.parse(fields['before']!);
       final first = before > 32 ? before - 32 : 0;
       return cardCode == 200
@@ -587,5 +610,210 @@ void main() {
     expect(keyRotationLabel(7), 'Новые ключи каждые 7 дней');
     expect(keyRotationLabel(21), 'Новые ключи каждый 21 день');
     expect(keyRotationLabel(11), 'Новые ключи каждые 11 дней');
+  });
+
+  test('retry works for unknown and partial outgoing messages', () async {
+    backend.logout();
+    radio.state['group'] = {
+      'name': 'Поход',
+      'me': 0,
+      'members': [
+        {'i': 0, 'n': 'Лев'},
+        {'i': 1, 'n': 'Аня'},
+      ],
+    };
+    radio.state['msgs'] = <Object?>[
+      {'id': 10, 'st': 'unknown', 'old': true, 'text': 'mid-tx-reboot'},
+      {
+        'id': 11,
+        'st': 'tx_part',
+        'g': true,
+        'got': 1,
+        'of': 3,
+        'text': 'partial-group',
+      },
+    ];
+    await backend.unlock('1234');
+    radio.requests.clear();
+
+    final unknownMsg = backend.allMessages.firstWhere(
+      (m) => m.text == 'mid-tx-reboot',
+    );
+    final partialMsg = backend.allMessages.firstWhere(
+      (m) => m.text == 'partial-group',
+    );
+    backend.retry(unknownMsg.id);
+    await backend.refresh();
+    expect(radio.requests.where((r) => r.$1 == '/api/send').single.$2, {
+      'msg': 'mid-tx-reboot',
+    });
+
+    radio.requests.clear();
+    backend.retry(partialMsg.id);
+    await backend.refresh();
+    expect(radio.requests.where((r) => r.$1 == '/api/send').single.$2, {
+      'msg': 'partial-group',
+      'group': '1',
+    });
+  });
+
+  test(
+    'nodeId 0 message is not duplicated after window jump and loadOlder',
+    () async {
+      backend.logout();
+      final zero = <String, Object?>{'id': 0, 'st': 'rx', 'text': 'zero-msg'};
+      radio.state['older'] = 0;
+      radio.state['msgs'] = <Object?>[zero];
+      await backend.unlock('1234');
+      expect(backend.messages.single.nodeId, 0);
+
+      // Queue one local message while offline so we also verify status-based retention.
+      radio.state['e2ee'] = false;
+      await backend.refresh();
+      backend.send('queued-local');
+      await backend.refresh();
+
+      radio.state['older'] = 1;
+      radio.state['msgs'] = <Object?>[
+        for (var i = 1; i <= 32; i++) {'id': i, 'st': 'rx', 'text': 'm$i'},
+      ];
+      radio.customHistoryFirst = 0;
+      radio.customHistoryPage = [zero];
+      await backend.refresh();
+      expect(backend.messages.where((m) => m.text == 'zero-msg'), isEmpty);
+      expect(
+        backend.messages.where((m) => m.text == 'queued-local'),
+        hasLength(1),
+      );
+
+      expect(await backend.loadOlder(), isNull);
+      expect(backend.messages.where((m) => m.text == 'zero-msg'), hasLength(1));
+    },
+  );
+
+  test(
+    'favorites survive local lock and clear on session close or epoch change',
+    () async {
+      final controller = AppController(radio: backend);
+      addTearDown(controller.dispose);
+      final msg = backend.messages.single;
+      controller.toggleStar(msg);
+      expect(controller.starredMessages, hasLength(1));
+
+      // Local lock hides favorites while locked, then restores them on unlock.
+      backend.lock();
+      expect(controller.starredMessages, isEmpty);
+      expect(await backend.unlock('1234'), isNull);
+      expect(controller.starredMessages.map((m) => m.id), [msg.id]);
+
+      // Logout clears favorites permanently.
+      backend.logout();
+      expect(await backend.unlock('1234'), isNull);
+      expect(controller.starredMessages, isEmpty);
+
+      // Fresh vault / epoch bump (e.g. different PIN) clears favorites too.
+      controller.toggleStar(backend.messages.single);
+      expect(controller.starredMessages, hasLength(1));
+      backend.lock();
+      expect(await backend.unlock('9999'), isNull);
+      expect(controller.starredMessages, isEmpty);
+    },
+  );
+
+  test('first snapshot messages after connect are marked old, later arrivals are timed', () async {
+    backend.logout();
+    radio.state['msgs'] = <Object?>[
+      {'id': 1, 'st': 'rx', 'text': 'already-on-radio'},
+    ];
+    await backend.unlock('1234');
+    expect(backend.messages.single.old, isTrue);
+
+    radio.state['msgs'] = <Object?>[
+      {'id': 1, 'st': 'rx', 'text': 'already-on-radio'},
+      {'id': 2, 'st': 'rx', 'text': 'arrived-live'},
+    ];
+    await backend.refresh();
+    expect(backend.messages.first.old, isTrue);
+    expect(backend.messages.last.old, isFalse);
+  });
+
+  test('verifying a different peer key resets peerName and requests rename prompt', () async {
+    final controller = AppController(radio: backend);
+    addTearDown(controller.dispose);
+    await controller.updateSettings(
+      controller.settings.copyWith(
+        peerName: 'Иван',
+        verifiedKey: () => '1111-2222-3333-4444',
+      ),
+    );
+    // Same key keeps name and does not prompt.
+    await controller.setVerifiedKey('1111-2222-3333-4444');
+    expect(controller.settings.peerName, 'Иван');
+    expect(controller.shouldPromptPeerName, isFalse);
+
+    // Revoking keeps name and does not prompt.
+    await controller.setVerifiedKey(null);
+    expect(controller.settings.peerName, 'Иван');
+    expect(controller.shouldPromptPeerName, isFalse);
+
+    // Restoring previous verified key then verifying a NEW key resets peerName.
+    await controller.updateSettings(
+      controller.settings.copyWith(verifiedKey: () => '1111-2222-3333-4444'),
+    );
+    await controller.setVerifiedKey('aaaa-bbbb-cccc-dddd');
+    expect(controller.settings.verifiedKey, 'aaaa-bbbb-cccc-dddd');
+    expect(controller.settings.peerName, 'Собеседник');
+    expect(controller.shouldPromptPeerName, isTrue);
+    expect(controller.consumePeerNamePrompt(), isTrue);
+    expect(controller.shouldPromptPeerName, isFalse);
+  });
+
+  test('resumeLink and setWifiSettings follow firmware contract', () async {
+    radio.state['resuming'] = true;
+    radio.state['ssid'] = 'CL433-TEST';
+    radio.state['wifi_idle'] = 0;
+    await backend.refresh();
+    expect(backend.node!.resuming, isTrue);
+    expect(backend.node!.wifiSsid, 'CL433-TEST');
+    expect(backend.node!.wifiIdleMinutes, 0);
+
+    radio.requests.clear();
+    expect(await backend.resumeLink(), isNull);
+    expect(radio.requests.single.$1, '/api/pair');
+    expect(radio.requests.single.$2, {'mode': 'resume'});
+
+    radio.pairCode = 409;
+    radio.pairBody = 'Нет сохранённой рации: выполните сопряжение';
+    expect(
+      await backend.resumeLink(),
+      'Нет сохранённой рации: выполните сопряжение',
+    );
+
+    radio.requests.clear();
+    expect(
+      await backend.setWifiSettings(
+        ssid: 'Mesh_1',
+        password: '',
+        idleMinutes: 30,
+      ),
+      isNull,
+    );
+    expect(radio.requests.single.$1, '/api/wifi');
+    expect(radio.requests.single.$2, {
+      'ssid': 'Mesh_1',
+      'pass': '',
+      'idle': '30',
+    });
+
+    radio.wifiCode = 400;
+    radio.wifiBody = 'Пароль: от 12 до 32 латинских букв, цифр, - и _';
+    expect(
+      await backend.setWifiSettings(
+        ssid: 'Mesh_1',
+        password: 'short',
+        idleMinutes: 15,
+      ),
+      'Пароль: от 12 до 32 латинских букв, цифр, - и _',
+    );
   });
 }

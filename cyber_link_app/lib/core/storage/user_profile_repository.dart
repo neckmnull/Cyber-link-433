@@ -1,20 +1,37 @@
 import '../../shared/models/user_profile.dart';
-import 'user_profile_repository_contract.dart';
-import 'user_profile_repository_platform_stub.dart'
-    if (dart.library.io) 'user_profile_repository_platform_io.dart'
-    if (dart.library.html) 'user_profile_repository_platform_web.dart';
+import 'local_store_io.dart'
+    if (dart.library.js_interop) 'local_store_web.dart';
 
-export 'user_profile_repository_contract.dart';
+abstract interface class UserProfileRepository {
+  Future<UserProfile> load();
+  Future<void> save(UserProfile profile);
+}
 
-/// Picks the platform-appropriate private local store for user profiles.
-/// Profiles are stored on the device only; they are never uploaded.
+/// Kept on this phone only.
 class PersistentUserProfileRepository implements UserProfileRepository {
-  final UserProfileRepository _delegate;
-  PersistentUserProfileRepository() : _delegate = createUserProfileRepository();
+  static const _name = 'user-profile-v1';
 
   @override
-  Future<UserProfile> load() => _delegate.load();
+  Future<UserProfile> load() async {
+    try {
+      final json = await readJson(_name);
+      return json == null ? UserProfile.demo() : UserProfile.fromJson(json);
+    } on Object {
+      return UserProfile.demo();
+    }
+  }
 
   @override
-  Future<void> save(UserProfile profile) => _delegate.save(profile);
+  Future<void> save(UserProfile profile) => writeJson(_name, profile.toJson());
+}
+
+/// Test double.
+class InMemoryUserProfileRepository implements UserProfileRepository {
+  UserProfile _profile = UserProfile.demo();
+
+  @override
+  Future<UserProfile> load() async => _profile;
+
+  @override
+  Future<void> save(UserProfile profile) async => _profile = profile;
 }

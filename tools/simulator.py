@@ -41,7 +41,7 @@ def compile_all(compiler):
     shutil.rmtree(fresh, ignore_errors=True)
     fresh.mkdir(parents=True)
     build(fresh, compiler)
-    common = [compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", *(f"-I{p}" for p in (HOME, ROOT / "tests", ROOT / "tests/sim", ROOT / "firmware/src"))]
+    common = [compiler, "-std=c++20", "-O2", "-Wall", "-Wextra", *(f"-I{p}" for p in (HOME, ROOT / "tests", ROOT / "tests/sim", ROOT / "firmware/src"))]
     firmware = [str(fresh / f"{name}.o") for name in ("c6_peripherals", "tamper_guard", "chat_protocol", "stm32_protocol", "qr_code")]
     system = ["-lws2_32"] if os.name == "nt" else ["-pthread", "-ldl"]
     for source, target in (("main.cpp", program), ("tests.cpp", tests)):

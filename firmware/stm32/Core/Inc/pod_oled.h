@@ -37,7 +37,7 @@ static void start_screen(u8g2_t* dev) {
     MX_I2C2_Init();
     screen_ok = HAL_I2C_IsDeviceReady(&hi2c2, 0x78, 1, 25) == HAL_OK;
     if (screen_ok) {
-        u8g2_Setup_ssd1306_i2c_128x64_noname_f(dev, U8G2_R0, screen_byte, screen_delay);
+        u8g2_Setup_ssd1306_i2c_128x64_noname_f(dev, U8G2_R1, screen_byte, screen_delay);
         u8g2_InitDisplay(dev);
         u8g2_SetPowerSave(dev, 0);
     }

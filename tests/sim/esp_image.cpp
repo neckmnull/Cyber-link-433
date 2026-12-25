@@ -21,6 +21,10 @@ inline int sim_printf(const char* format, ...) {
 }
 } // namespace std
 #define printf sim_printf
+// An app of 20000 bytes "0123456789012..." for app_from_the_radio.
+#define HISTORY_PER_FILE 40U
+#define APP_FILE_SIZE 20000U
+#define APP_FILE_HASH {165, 96, 44, 196, 59, 167, 69, 93, 250, 29, 182, 13, 129, 85, 177, 88, 194, 170, 88, 161, 128, 165, 134, 121, 185, 136, 239, 96, 128, 5, 209, 214}
 #include "chat_app.cpp"
 #include "device_web.cpp"
 #undef printf
@@ -33,13 +37,10 @@ unsigned std::sim_random_device::operator()() {
 }
 
 namespace stm32 {
-UartTransport::UartTransport(const UartConfig& config) : config_(config) {}
-UartTransport::~UartTransport() {}
 esp_err_t UartTransport::begin() {
     started_ = true;
     return ESP_OK;
 }
-void UartTransport::end() {}
 esp_err_t UartTransport::send_raw(const uint8_t* data, size_t size) {
     board->uart_write(data, size);
     return ESP_OK;
@@ -53,40 +54,18 @@ int UartTransport::read_raw(uint8_t* out, size_t max, uint32_t wait_ms) {
 } // namespace stm32
 
 namespace display {
-// Every change sends all 172x320 pixels over a 20 MHz bus.
-static void redraw() {
-    ++board->redraws;
-    board->spend_us(45000);
-}
 esp_err_t start() {
     board->light = true;
     return ESP_OK;
 }
-void set_line(size_t index, const std::string& text, Color color) {
-    board->line[index] = text;
-    board->line_color[index] = static_cast<uint8_t>(color);
-    redraw();
-}
-void log(const std::string& text, Color color) {
-    board->log.push_back(text);
-    ++board->logged;
-    board->log_color.push_back(static_cast<uint8_t>(color));
-    if (board->log.size() > 20) board->log.pop_front();
-    if (board->log_color.size() > board->log.size()) board->log_color.pop_front();
-    redraw();
-}
-void clear_log() {
-    board->log.clear();
-    board->log_color.clear();
-    redraw();
-}
-void show_qr(const qr::Matrix&, const std::string&, const std::string&) {
-    board->qr = true;
-    redraw();
-}
-void hide_qr() {
-    board->qr = false;
-    redraw();
+// Every change sends all 172x320 pixels over a 20 MHz bus.
+void show(const screen::State& s) {
+    board->shown.clear();
+    screen::Canvas canvas(board->picture.data(), 0, board->picture.empty() ? 0 : screen::H);
+    canvas.words = &board->shown;
+    screen::draw(s, canvas);
+    ++board->frames;
+    board->spend_us(55000);
 }
 void set_backlight(bool on) {
     if (board->light && !on) ++board->light_offs;
@@ -104,31 +83,108 @@ bool read(uint32_t offset, uint8_t* out, size_t size) {
     return true;
 }
 
-static std::string history;
-bool history_open(const char* name, uint32_t& size) {
-    if (board->card.empty()) return false;
-    history = name;
-    size = static_cast<uint32_t>(board->card_files[history].size());
+static std::string talk;
+using Files = std::map<std::string, std::vector<uint8_t>>;
+// As on the board, the place is chosen at the start, and only an error changes it.
+static bool chosen = false, on_card = false, refused = false;
+static Files* place() {
+    if (!chosen) {
+        chosen = true;
+        refused = !board->card.empty() && board->card_refuses;
+        on_card = !board->card.empty() && !(refused && board->flash_place);
+    }
+    return on_card ? (board->card.empty() ? nullptr : &board->card_files) : board->flash_place ? &board->flash_files : nullptr;
+}
+static std::string name_of(const std::string& name, uint32_t file) {
+    char number[8];
+    std::snprintf(number, sizeof(number), ".%03u", static_cast<unsigned>(file));
+    return name + number;
+}
+static bool find(const Files& files, const std::string& name, uint32_t& oldest, uint32_t& newest) {
+    bool any = false;
+    for (const auto& f : files) { // in order
+        if (f.first.compare(0, name.size() + 1, name + ".") != 0) continue;
+        newest = static_cast<uint32_t>(std::stoul(f.first.substr(name.size() + 1)));
+        if (!any) oldest = newest;
+        any = true;
+    }
+    return any;
+}
+bool history_files(const char* name, uint32_t& oldest, uint32_t& newest) {
+    talk = name;
+    oldest = newest = 0;
+    auto* files = place();
+    if (!files) return false;
+    find(*files, talk, oldest, newest);
     return true;
 }
-bool history_read(uint32_t offset, uint8_t* out, size_t size) {
+bool history_open(const char* name, uint32_t file, uint32_t& size) {
+    talk = name;
+    auto* files = place();
+    if (!files) return false;
+    if (files == &board->flash_files && file >= 2) files->erase(name_of(talk, file - 2));
+    size = static_cast<uint32_t>((*files)[name_of(talk, file)].size());
+    return true;
+}
+bool history_read(uint32_t file, uint32_t offset, uint8_t* out, size_t size) {
     board->spend_us(1500);
-    const auto& file = board->card_files[history];
-    if (board->card.empty() || offset + size > file.size()) return false;
-    std::copy_n(file.begin() + offset, size, out);
+    auto* files = place();
+    const auto it = files ? files->find(name_of(talk, file)) : decltype(files->end()){};
+    if (!files || it == files->end() || offset + size > it->second.size()) return false;
+    std::copy_n(it->second.begin() + offset, size, out);
     return true;
 }
-bool history_write(uint32_t offset, const uint8_t* data, size_t size) {
-    board->spend_us(10000);
-    if (board->card.empty()) return false;
-    auto& file = board->card_files[history];
-    if (file.size() < offset + size) file.resize(offset + size);
-    std::copy_n(data, size, file.begin() + offset);
+bool history_write(uint32_t file, uint32_t offset, const uint8_t* data, size_t size) {
+    board->spend_us(place() == &board->flash_files ? 120000 : 10000); // the flash has to erase first
+    auto* files = place();
+    if (!files || (files == &board->card_files && board->card_refuses)) return false;
+    auto& bytes = (*files)[name_of(talk, file)];
+    if (bytes.size() < offset + size) bytes.resize(offset + size);
+    std::copy_n(data, size, bytes.begin() + offset);
     return true;
+}
+bool history_on_card() { return place(), on_card; }
+bool history_to_flash() {
+    if (!on_card || !board->flash_place) return false;
+    on_card = false;
+    return refused = true;
+}
+bool refuses() { return place(), refused; }
+bool spare_files(uint32_t& oldest, uint32_t& newest) {
+    return place() == &board->card_files && board->flash_place && find(board->flash_files, talk, oldest, newest);
+}
+bool spare_read(uint32_t file, uint32_t offset, uint8_t* out, size_t size) {
+    const auto it = board->flash_files.find(name_of(talk, file));
+    if (it == board->flash_files.end() || offset + size > it->second.size()) return false;
+    std::copy_n(it->second.begin() + offset, size, out);
+    return true;
+}
+void spare_remove() {
+    for (auto it = board->flash_files.begin(); it != board->flash_files.end();)
+        it = it->first.compare(0, talk.size() + 1, talk + ".") == 0 ? board->flash_files.erase(it) : std::next(it);
 }
 void history_remove(const char* name) {
-    if (!board->card.empty()) board->card_files.erase(name);
+    for (auto* files : {&board->card_files, &board->flash_files}) {
+        if (files == &board->card_files && board->card.empty()) continue;
+        for (auto it = files->begin(); it != files->end();) it = it->first.compare(0, 9, std::string(name) + ".") == 0 ? files->erase(it) : std::next(it);
+    }
 }
+
+static size_t app_at = 0;
+uint32_t app_open() {
+    app_at = 0;
+    const auto file = board->card_files.find("CYBERLNK.APK");
+    return board->card.empty() || file == board->card_files.end() ? 0U : static_cast<uint32_t>(file->second.size());
+}
+bool app_read(uint8_t* out, size_t size) {
+    board->spend_us(4000);
+    const auto& file = board->card_files["CYBERLNK.APK"];
+    if (board->card.empty() || app_at + size > file.size()) return false;
+    std::copy_n(file.begin() + static_cast<long>(app_at), size, out);
+    app_at += size;
+    return true;
+}
+void app_close() {}
 } // namespace card
 
 namespace tamper {
@@ -172,12 +228,12 @@ void hw_poll_inputs(uint32_t now, int8_t& turn, ButtonEvent& ok, ButtonEvent& pa
     pair = pair_button.update(board->pair, now);
 }
 bool hw_is_charging() { return false; }
+bool hw_pair_pressed() { return board->pair; }
 } // namespace peripherals
 
-SIM_EXPORT void sim_esp_run(EspBoard* b, int node) {
+SIM_EXPORT void sim_esp_run(EspBoard* b) {
     board = b;
-    const stm32::UartConfig uart = {1, 18, 19, 115200, 1024, 1024};
-    if (chat_app::start(uart, static_cast<uint8_t>(node), static_cast<uint8_t>(3 - node)) != ESP_OK)
+    if (chat_app::start() != ESP_OK)
         board->fault("chat_app::start failed");
     sim_radio_task(nullptr);
 }
@@ -190,7 +246,7 @@ SIM_EXPORT void sim_esp_espnow(const uint8_t* data, int size, int rssi) {
 SIM_EXPORT void sim_esp_http(const HttpRequest* in, HttpReply* out) {
     for (const auto& r : sim_routes) {
         if (in->path != r.uri || (in->method == "POST") != (r.method == HTTP_POST)) continue;
-        httpd_req_t request{r.user_ctx, in->body.size(), in, out, 0};
+        httpd_req_t request{r.user_ctx, in->body.size(), in, out, 0, nullptr};
         sim_in_handler = true;
         r.handler(&request);
         sim_in_handler = false;

@@ -226,8 +226,8 @@ void test_pairing_survives_late_start_and_loss() {
                 return seed != 0 && x % 10U < 3U;
             };
             PairingSession a, b;
-            for (const auto& p : a.start(1, 2, PairingMedium::RadioPod, pa, ea, mtu)) b.on_packet(p, 0);
-            const Packets first = b.start(2, 1, PairingMedium::RadioPod, pb, eb, mtu);
+            for (const auto& p : a.start(PairingMedium::RadioPod, pa, ea, mtu)) b.on_packet(p, 0);
+            const Packets first = b.start(PairingMedium::RadioPod, pb, eb, mtu);
             assert(run_pairing(a, b, {}, first, PairState::WaitSasConfirm, lose) >= 0);
             assert(a.sas_code() == b.sas_code());
             assert(a.peer_fingerprint().size() == 19 && a.peer_fingerprint() != b.peer_fingerprint());
@@ -367,8 +367,8 @@ void test_resume_after_reboot() {
     std::vector<uint8_t> old_hello;
     for (int seed = 0; seed < 60; ++seed) {
         ResumeSession a, b;
-        a.configure(1, 2, pa, B);
-        b.configure(2, 1, pb, A);
+        a.configure(pa, B);
+        b.configure(pb, A);
         a.begin(fresh()); // A has rebooted; B still works and starts only in odd runs
         if (seed % 2) b.begin(fresh());
         bool a_up = false, b_up = false;
@@ -412,8 +412,8 @@ void test_resume_after_reboot() {
     Key32 pm{};
     pm.fill(3);
     ResumeSession b, m;
-    b.configure(2, 1, pb, A);
-    m.configure(1, 2, pm, B);
+    b.configure(pb, A);
+    m.configure(pm, B);
     m.begin(fresh());
     assert(b.on_packet(m.packet(), fresh()).empty() && !b.running());
     // A replayed first packet gets an answer but never replaces the keys in use.
@@ -422,13 +422,13 @@ void test_resume_after_reboot() {
     assert(!b.take_keys(unused));
     // A changed or reflected packet is ignored.
     ResumeSession a;
-    a.configure(1, 2, pa, B);
+    a.configure(pa, B);
     a.begin(fresh());
     auto p = a.packet();
     assert(a.on_packet(p, fresh()).empty());
     p[10] ^= 1;
     ResumeSession c;
-    c.configure(2, 1, pb, A);
+    c.configure(pb, A);
     assert(c.on_packet(p, fresh()).empty() && !c.running());
 }
 
@@ -545,8 +545,8 @@ void test_contactless_pairing_and_ratchet() {
 
     // 1. Proximity ESP-NOW: distant packet (-65 dBm) must be ignored; near (-30 dBm) succeeds.
     PairingSession pa, pb;
-    auto a1 = pa.start(1, 2, PairingMedium::ProximityEspNow, a_stat, ent_a, 200);
-    auto b1 = pb.start(2, 1, PairingMedium::ProximityEspNow, b_stat, ent_b, 200);
+    auto a1 = pa.start(PairingMedium::ProximityEspNow, a_stat, ent_a, 200);
+    auto b1 = pb.start(PairingMedium::ProximityEspNow, b_stat, ent_b, 200);
     assert(pb.on_packet(a1[0], -65).empty());
     assert(pb.state() == PairState::WaitCommit);
 
@@ -572,14 +572,16 @@ void test_contactless_pairing_and_ratchet() {
         uint8_t ent_c[48], ent_d[48];
         for (size_t i = 0; i < 48; ++i) ent_c[i] = static_cast<uint8_t>(i * 3 + 1), ent_d[i] = static_cast<uint8_t>(i * 5 + 2);
         PairingSession pc, pd;
-        const auto c1 = pc.start(1, 2, PairingMedium::ProximityEspNow, b_stat, ent_c, 200);
-        const auto d1 = pd.start(2, 1, PairingMedium::ProximityEspNow, a_stat, ent_d, 200);
+        const auto c1 = pc.start(PairingMedium::ProximityEspNow, b_stat, ent_c, 200);
+        const auto d1 = pd.start(PairingMedium::ProximityEspNow, a_stat, ent_d, 200);
         const auto d2 = pd.on_packet(c1[0], -30), c2 = pc.on_packet(d1[0], -30);
         for (const auto& p : d2) pc.on_packet(p, -30);
         for (const auto& p : c2) pd.on_packet(p, -30);
-        const auto foreign = pd.confirm_sas();
-        assert(pc.state() == PairState::WaitSasConfirm && !foreign.empty());
-        for (const auto& p : foreign) assert(pa.on_packet(p, -30).empty());
+        for (PairingSession* other : {&pc, &pd}) { // whichever of them has the side of our friend
+            const auto foreign = other->confirm_sas();
+            assert(!foreign.empty());
+            for (const auto& p : foreign) assert(pa.on_packet(p, -30).empty());
+        }
         assert(pa.state() == PairState::Established);
     }
 
@@ -590,8 +592,8 @@ void test_contactless_pairing_and_ratchet() {
 
     // 2. Radio Pod HS_FRAG + SACK with narrow MTU=48 and dropped middle fragment
     PairingSession ra, rb;
-    auto ra_c = ra.start(1, 2, PairingMedium::RadioPod, a_stat, ent_a, 48);
-    auto rb_c = rb.start(2, 1, PairingMedium::RadioPod, b_stat, ent_b, 48);
+    auto ra_c = ra.start(PairingMedium::RadioPod, a_stat, ent_a, 48);
+    auto rb_c = rb.start(PairingMedium::RadioPod, b_stat, ent_b, 48);
     auto rb_r = rb.on_packet(ra_c[0], 0);
     auto ra_r = ra.on_packet(rb_c[0], 0);
     assert(ra_r.size() >= 2 && rb_r.size() >= 2);
@@ -608,13 +610,34 @@ void test_contactless_pairing_and_ratchet() {
 
     // 3. Active MITM test: tampering with Bob's public key in Reveal after Commit is caught!
     PairingSession ma, mb;
-    auto mc_a = ma.start(1, 2, PairingMedium::RadioPod, a_stat, ent_a, 200);
-    auto mc_b = mb.start(2, 1, PairingMedium::RadioPod, b_stat, ent_b, 200);
+    auto mc_a = ma.start(PairingMedium::RadioPod, a_stat, ent_a, 200);
+    auto mc_b = mb.start(PairingMedium::RadioPod, b_stat, ent_b, 200);
     auto mr_b = mb.on_packet(mc_a[0], 0);
     (void)ma.on_packet(mc_b[0], 0);
     mr_b[0][25] ^= 0xFF; // Mallory substitutes Bob's ephemeral public key
     ma.on_packet(mr_b[0], 0);
     assert(ma.state() == PairState::MitmDetected);
+
+    // All radios have one firmware. Own packets that somebody sends back change nothing, whoever has the lower key.
+    for (bool swapped : {false, true}) {
+        PairingSession x, y;
+        const auto xc = x.start(PairingMedium::RadioPod, swapped ? b_stat : a_stat, ent_a, 200);
+        const auto yc = y.start(PairingMedium::RadioPod, swapped ? a_stat : b_stat, ent_b, 200);
+        assert(x.on_packet(xc[0], 0).empty() && x.state() == PairState::WaitCommit);
+        const auto yr = y.on_packet(xc[0], 0), xr = x.on_packet(yc[0], 0);
+        assert(x.on_packet(xr[0], 0).empty() && x.state() == PairState::WaitReveal);
+        x.on_packet(yr[0], 0);
+        y.on_packet(xr[0], 0);
+        assert(x.state() == PairState::WaitSasConfirm && x.sas_code() == y.sas_code());
+        const auto xf = x.confirm_sas();
+        assert(x.on_packet(xf[0], 0).empty() && x.state() == PairState::WaitPeerConfirm);
+        const auto yf = y.confirm_sas();
+        x.on_packet(yf[0], 0);
+        y.on_packet(xf[0], 0);
+        SessionKeys kx{}, ky{};
+        assert(x.export_session_keys(kx) && y.export_session_keys(ky));
+        assert(kx.tx_chain == ky.rx_chain && kx.rx_chain == ky.tx_chain && kx.tx_chain != kx.rx_chain);
+    }
 
     // 4. RatchetChannel: E2EE, out-of-order, anti-replay, forged-packet resilience, rolling tag
     RatchetChannel ca, cb;
@@ -829,18 +852,16 @@ void test_battery_monitor_and_handheld_ui() {
     BatteryMonitor bm;
     auto r_usb = bm.update(0, false);
     assert(!r_usb.present && r_usb.badge == "USB");
-    const std::string hdr_usb = BatteryMonitor::format_header_line(1, r_usb);
-    assert(hdr_usb.find("Cyber-Link #1") == 0);
 
     auto r_full = bm.update(2100, false); // 4200 mV
     assert(r_full.present && r_full.percent == 100 && !r_full.low_battery && !r_full.charging);
-    assert(BatteryMonitor::format_header_line(1, r_full).size() <= 28);
+    assert(r_full.badge == "100% 4.20V");
 
     // Charging flag clears low_battery and formats CHG badge
     BatteryMonitor bm_low;
     auto r_low = bm_low.update(1690, false); // 3380 mV -> low_battery
     assert(r_low.present && r_low.low_battery && r_low.percent < 15);
-    assert(BatteryMonitor::format_header_line(2, r_low).size() <= 28);
+    assert(r_low.badge.find("LOW ") == 0);
 
     // Stays low_battery inside hysteresis band (3460 mV < 3520 mV)
     for (int i = 0; i < 8; ++i) r_low = bm_low.update(1730, false);
@@ -848,7 +869,7 @@ void test_battery_monitor_and_handheld_ui() {
     // Clears when charging or >= 3520 mV
     auto r_chg = bm_low.update(1730, true);
     assert(r_chg.charging && !r_chg.low_battery);
-    assert(BatteryMonitor::format_header_line(2, r_chg).size() <= 28);
+    assert(r_chg.badge.find("CHG ") == 0);
 
     // Detaching Power Pod resets EMA immediately to USB
     auto r_detach = bm_low.update(50, false);
@@ -875,7 +896,7 @@ void test_battery_monitor_and_handheld_ui() {
     assert(dial_digit(1, 2).kind == UiAction::Kind::None);
     assert(dial_digit(2, 3).kind == UiAction::Kind::None);
     assert(dial_digit(3, 4).kind == UiAction::Kind::None);
-    assert(ui.footer_line(ctx).find("ДУР!=PIN1") != std::string::npos);
+    assert(ui.pin_same_error() && ui.pin_stage() == 1 && ui.pin_entered_count() == 0);
 
     // Dial distinct Duress PIN = "4321" (wheel is currently at 4)
     assert(dial_digit(4, 4).kind == UiAction::Kind::None);
@@ -887,9 +908,9 @@ void test_battery_monitor_and_handheld_ui() {
     // 3. Locked vault masked unlock ("0000")
     ctx.vault_state = UiVaultState::Locked;
     ui.step(ctx, 0, ButtonEvent::None, ButtonEvent::None);
-    assert(ui.footer_line(ctx).find("PIN:[____]") != std::string::npos);
+    assert(ui.pin_entered_count() == 0);
     assert(ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::None);
-    assert(ui.footer_line(ctx).find("PIN:[*___]") != std::string::npos);
+    assert(ui.pin_entered_count() == 1);
     assert(ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::None);
     assert(ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::None);
     const auto unl = ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None);
@@ -898,8 +919,6 @@ void test_battery_monitor_and_handheld_ui() {
     // 4. Armed vault: SAS confirm & abort
     ctx.vault_state = UiVaultState::Armed;
     ctx.waiting_sas = true;
-    ctx.sas_code = "654321";
-    assert(ui.footer_line(ctx).find("654321") != std::string::npos);
     assert(ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::ConfirmSas);
     assert(ui.step(ctx, 0, ButtonEvent::None, ButtonEvent::ShortPress).kind == UiAction::Kind::CancelPair);
 
@@ -909,8 +928,8 @@ void test_battery_monitor_and_handheld_ui() {
     const auto qmsg = ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None);
     assert(qmsg.kind == UiAction::Kind::SendText && qmsg.arg1 == "На связи, ОК");
 
-    // Scroll 6 clicks to item 6 ("[Набор текста...]") and enter composer
-    ui.step(ctx, 6, ButtonEvent::None, ButtonEvent::None);
+    // Past the phrases to the composer
+    ui.step(ctx, menu::Write, ButtonEvent::None, ButtonEvent::None);
     assert(ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::None);
     assert(ui.is_composing());
     // Composer starts on 'А' (idx 1): append 'А', step +1 to 'Б', append 'Б', backspace via PAIR, append 'В', long-press OK to send!
@@ -920,7 +939,17 @@ void test_battery_monitor_and_handheld_ui() {
     ui.step(ctx, 1, ButtonEvent::ShortPress, ButtonEvent::None); // "АВ"
     const auto composed = ui.step(ctx, 0, ButtonEvent::LongPress, ButtonEvent::None);
     assert(composed.kind == UiAction::Kind::SendText && composed.arg1 == "АВ");
-    assert(!ui.is_composing());
+    assert(ui.is_composing() && ui.compose_text() == "АВ"); // it may be refused: the text stays until it has gone
+    ui.sent();
+    assert(!ui.is_composing() && ui.compose_text().empty());
+
+    // The alarm about a stranger: OK does what is written there, PAIR closes it, turning does nothing.
+    ctx.mitm = true;
+    const int menu = ui.menu_index();
+    ui.step(ctx, 3, ButtonEvent::None, ButtonEvent::None);
+    assert(ui.menu_index() == menu);
+    assert(ui.step(ctx, 0, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::PairProximity);
+    assert(ui.step(ctx, 0, ButtonEvent::None, ButtonEvent::ShortPress).kind == UiAction::Kind::CancelPair);
 }
 
 void test_sos_confirmation() {
@@ -936,7 +965,7 @@ void test_sos_confirmation() {
         assert(handheld.step(ctx, delta, ButtonEvent::ShortPress, ButtonEvent::None).kind == UiAction::Kind::None);
         auto hold = [&] { return handheld.step(ctx, 0, ButtonEvent::LongPress, ButtonEvent::None).kind; };
         assert(hold() == UiAction::Kind::None);
-        assert(handheld.footer_line(ctx) == "Включить SOS? ещё раз удерж. OK");
+        assert(handheld.confirming_sos() && handheld.sos_confirm_left_ms(ctx.now_ms) == 5000);
         ctx.now_ms += 5000;
         assert(hold() == UiAction::Kind::None); // first prompt expired, new prompt starts
         assert(handheld.step(ctx, 1, ButtonEvent::None, ButtonEvent::None).kind == UiAction::Kind::None);
@@ -960,15 +989,14 @@ static void test_composer_has_every_letter() {
     ctx.vault_state = peripherals::UiVaultState::Armed;
     ctx.e2ee_active = true;
     using Btn = peripherals::ButtonEvent;
-    for (int i = 0; i < 40 && ui.footer_line(ctx).find("Набор текста") == std::string::npos; ++i)
-        ui.step(ctx, 1, Btn::None, Btn::None);
-    ui.step(ctx, 0, Btn::ShortPress, Btn::None);
-    std::string seen;
-    for (int i = 0; i < 80; ++i) {
-        seen += ui.footer_line(ctx);
+    ui.step(ctx, 0, Btn::None, Btn::None);
+    ui.step(ctx, menu::Write, Btn::ShortPress, Btn::None);
+    assert(ui.is_composing());
+    for (int i = 0; i < menu::text_keys.letters; ++i) { // all around the wheel
+        if (ui.compose_index() < menu::text_keys.letters) ui.step(ctx, 0, Btn::ShortPress, Btn::None);
         ui.step(ctx, 1, Btn::None, Btn::None);
     }
-    for (const char* letter : {"[А]", "[Ё]", "[Ъ]", "[Ь]", "[Я]", "[0]"}) assert(seen.find(letter) != std::string::npos);
+    for (const char* letter : {"А", "Ё", "Ъ", "Ь", "Я", "0"}) assert(ui.compose_text().find(letter) != std::string::npos);
 }
 
 int main() {

@@ -1,28 +1,46 @@
 import 'app_settings.dart';
-import 'settings_repository_contract.dart';
-import 'settings_repository_platform_stub.dart'
-    if (dart.library.io) 'settings_repository_platform_io.dart'
-    if (dart.library.html) 'settings_repository_platform_web.dart'
-    as platform;
+import 'local_store_io.dart'
+    if (dart.library.js_interop) 'local_store_web.dart';
 
-export 'settings_repository_contract.dart';
+abstract interface class SettingsRepository {
+  Future<AppSettings> load();
+  Future<void> save(AppSettings settings);
+  Future<String> saveWallpaperPhoto(List<int> bytes);
+}
 
-/// Picks the platform-appropriate private local store. Android/iOS uses the
-/// app support directory; web preview uses browser local storage. Neither path
-/// syncs preferences or wallpaper images to the device or a server.
+/// Kept on this phone only.
 class PersistentSettingsRepository implements SettingsRepository {
-  PersistentSettingsRepository()
-    : _delegate = platform.createSettingsRepository();
-
-  final SettingsRepository _delegate;
+  static const _name = 'settings-v1';
 
   @override
-  Future<AppSettings> load() => _delegate.load();
+  Future<AppSettings> load() async {
+    try {
+      final json = await readJson(_name);
+      return json == null ? const AppSettings() : AppSettings.fromJson(json);
+    } on Object {
+      return const AppSettings();
+    }
+  }
 
   @override
-  Future<void> save(AppSettings settings) => _delegate.save(settings);
+  Future<void> save(AppSettings settings) =>
+      writeJson(_name, settings.toJson());
 
   @override
-  Future<String> saveWallpaperPhoto(List<int> bytes) =>
-      _delegate.saveWallpaperPhoto(bytes);
+  Future<String> saveWallpaperPhoto(List<int> bytes) => savePhoto(bytes);
+}
+
+/// Test double.
+class InMemorySettingsRepository implements SettingsRepository {
+  AppSettings _settings = const AppSettings();
+
+  @override
+  Future<AppSettings> load() async => _settings;
+
+  @override
+  Future<void> save(AppSettings settings) async => _settings = settings;
+
+  @override
+  Future<String> saveWallpaperPhoto(List<int> bytes) async =>
+      'memory://wallpaper-${DateTime.now().microsecondsSinceEpoch}';
 }

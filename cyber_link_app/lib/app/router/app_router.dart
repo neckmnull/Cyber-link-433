@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../features/chats/presentation/conversation_screen.dart';
+import '../../features/chats/presentation/favorites_screen.dart';
 import '../../features/chats/presentation/wallpaper_screen.dart';
 import '../../features/contacts/presentation/contacts_screen.dart';
+import '../../features/contacts/presentation/find_screen.dart';
 import '../../features/field/presentation/points_screen.dart';
+import '../../features/groups/presentation/group_members_screen.dart';
 import '../../features/pairing/presentation/pairing_screen.dart';
 import '../../features/profiles/presentation/edit_own_profile_screen.dart';
 import '../../features/profiles/presentation/own_profile_screen.dart';
@@ -17,12 +20,17 @@ class AppRouter {
     return MaterialPageRoute<dynamic>(
       settings: settings,
       builder: (context) => switch (settings.name) {
-        '/conversation' => const ConversationScreen(),
+        '/conversation' => ConversationScreen(
+          group: (args as ConversationScreenArgs?)?.group ?? false,
+        ),
+        '/groupMembers' => const GroupMembersScreen(),
+        '/favorites' => const FavoritesScreen(),
         '/wallpaper' => WallpaperScreen(
           conversationId: (args as WallpaperScreenArgs?)?.conversationId,
         ),
         '/pair' => const PairingScreen(),
         '/contacts' => const ContactsScreen(),
+        '/find' => FindScreen(number: args as String?),
         '/points' => const PointsScreen(),
         '/ownProfile' => const OwnProfileScreen(),
         '/editOwnProfile' => const EditOwnProfileScreen(),

@@ -155,7 +155,7 @@
         ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); ctx.setLineDash([]);
       }
       dot(data.sos, css('--bad'), 'SOS (не проверен)');
-      dot(data.peer, css('--radio'), opts.peerLabel || 'Собеседник');
+      dot(data.peer, css('--radio'), 'Собеседник');
       dot(data.me, css('--accent'), 'Я');
       // scale bar
       const { meters, px } = scaleBar(view.lat, view.ppd);

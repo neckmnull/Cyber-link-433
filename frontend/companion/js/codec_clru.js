@@ -43,7 +43,9 @@
   function splitText(text, limit) {
     text = text.trim();
     if (utf8Len(text) <= limit) return [text];
-    const chars = Array.from(text);
+    // A family or a flag is several characters that belong together.
+    const whole = globalThis.Intl && Intl.Segmenter ? Array.from(new Intl.Segmenter('ru').segment(text), (x) => x.segment) : Array.from(text);
+    const chars = whole.flatMap((g) => (utf8Len(g) > limit / 2 ? Array.from(g) : g));
     let n = Math.ceil(utf8Len(text) / (limit - 8));
     for (;;) {
       const parts = [];

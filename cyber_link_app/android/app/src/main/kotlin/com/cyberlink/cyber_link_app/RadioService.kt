@@ -13,8 +13,10 @@ class RadioService : Service() {
         var channel: MethodChannel? = null
         var background = false
         const val MESSAGE = 42
+        const val SOS = 43
         private const val WATCH = "radio"
         private const val INBOX = "messages"
+        private const val ALERTS = "sos"
 
         private fun notification(context: Context, id: String, text: String): Notification {
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
@@ -22,16 +24,26 @@ class RadioService : Service() {
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, id)
                 else Notification.Builder(context)
-            return builder.setSmallIcon(android.R.drawable.stat_notify_chat)
+            return builder.setSmallIcon(
+                if (id == ALERTS) android.R.drawable.stat_sys_warning
+                else android.R.drawable.stat_notify_chat
+            )
                 .setContentTitle(text).setContentIntent(open)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setOngoing(id == WATCH).setAutoCancel(id == INBOX).build()
+                .setOngoing(id == WATCH).setAutoCancel(id != WATCH).build()
         }
 
-        fun notifyMessage(context: Context) {
+        fun notifyMessage(context: Context, text: String = "Новое сообщение") {
             val manager = context.getSystemService(NotificationManager::class.java)
             if (manager.areNotificationsEnabled()) {
-                manager.notify(MESSAGE, notification(context, INBOX, "Новое сообщение"))
+                manager.notify(MESSAGE, notification(context, INBOX, text))
+            }
+        }
+
+        fun notifySos(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (manager.areNotificationsEnabled()) {
+                manager.notify(SOS, notification(context, ALERTS, "Получен сигнал SOS"))
             }
         }
     }
@@ -77,7 +89,8 @@ class RadioService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(WATCH, "Связь с рацией", NotificationManager.IMPORTANCE_LOW))
-            manager.createNotificationChannel(NotificationChannel(INBOX, "Сообщения и SOS", NotificationManager.IMPORTANCE_DEFAULT))
+            manager.createNotificationChannel(NotificationChannel(INBOX, "Сообщения", NotificationManager.IMPORTANCE_DEFAULT))
+            manager.createNotificationChannel(NotificationChannel(ALERTS, "Сигналы SOS", NotificationManager.IMPORTANCE_HIGH))
         }
         startForeground(41, notification(this, WATCH, "Опрос рации включён"))
         handler.post(tick)

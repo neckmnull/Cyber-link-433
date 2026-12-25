@@ -31,7 +31,9 @@ bool is_air_kind(uint8_t b) {
     return b == static_cast<uint8_t>(EnvelopeKind::SecureData) ||
            b == static_cast<uint8_t>(EnvelopeKind::SecureAck) ||
            b == static_cast<uint8_t>(EnvelopeKind::PairPacket) ||
-           b == static_cast<uint8_t>(EnvelopeKind::Sos);
+           b == static_cast<uint8_t>(EnvelopeKind::Sos) ||
+           b == static_cast<uint8_t>(EnvelopeKind::Group) ||
+           b == static_cast<uint8_t>(EnvelopeKind::Hail);
 }
 
 } // namespace
@@ -125,6 +127,11 @@ std::vector<uint8_t> Adapter::build_pod_taken(const OpaquePacket& packet) const 
     std::vector<uint8_t> wire;
     if (!caps_.mesh() || !encode_tx(packet, wire)) return {};
     return pod_command({static_cast<uint8_t>(EnvelopeKind::PodTaken), wire[wire.size() - 1], wire[wire.size() - 2]});
+}
+
+std::vector<uint8_t> Adapter::build_pod_rear(uint8_t percent, uint8_t queue, uint8_t unread) const {
+    if (!caps_.rear) return {};
+    return pod_command({static_cast<uint8_t>(EnvelopeKind::PodRear), percent, queue, unread});
 }
 
 std::vector<uint8_t> Adapter::build_pod_address(uint16_t address, uint8_t limit) const {
@@ -257,6 +264,9 @@ bool Adapter::parse_caps_resp(const uint8_t* payload, size_t size) {
     caps_.hops = mesh ? payload[26] & 0x0FU : 0;
     caps_.load = mesh ? (payload[26] >> 4U) & 7U : 0;
     caps_.relayed = mesh ? read_le16(payload + 27) : 0;
+    caps_.groups = mesh && (payload[25] & 1U) != 0;
+    caps_.rear = mesh && (payload[25] & 2U) != 0;
+    caps_.hails = mesh && (payload[25] & 4U) != 0;
     caps_.name = name_buf;
     if (caps_.name.empty()) caps_.name = "SRP2-POD";
     return true;

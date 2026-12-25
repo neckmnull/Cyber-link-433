@@ -50,10 +50,21 @@ class MainActivity : FlutterActivity() {
                     "stop" -> {
                         stopService(service)
                         manager.cancel(RadioService.MESSAGE)
+                        manager.cancel(RadioService.SOS)
                         result.success(null)
                     }
                     "message" -> {
                         if (RadioService.background) RadioService.notifyMessage(this@MainActivity)
+                        result.success(null)
+                    }
+                    "group_message" -> {
+                        if (RadioService.background) {
+                            RadioService.notifyMessage(this@MainActivity, "Новое сообщение в группе")
+                        }
+                        result.success(null)
+                    }
+                    "sos" -> {
+                        if (RadioService.background) RadioService.notifySos(this@MainActivity)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -128,6 +139,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         RadioService.background = false
         manager.cancel(RadioService.MESSAGE)
+        manager.cancel(RadioService.SOS)
     }
 
     override fun onDestroy() {

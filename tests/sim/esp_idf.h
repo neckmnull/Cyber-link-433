@@ -46,11 +46,13 @@ inline int xSemaphoreGive(SemaphoreHandle_t m) {
     return pdTRUE;
 }
 static void (*sim_radio_task)(void*) = nullptr;
-inline BaseType_t xTaskCreate(void (*task)(void*), const char* name, uint32_t, void*, int, TaskHandle_t* out) {
+inline BaseType_t xTaskCreate(void (*task)(void*), const char* name, uint32_t, void* arg, int, TaskHandle_t* out) {
     if (std::string(name) == "red_core_radio") sim_radio_task = task;
     *out = nullptr;
+    if (std::string(name) == "app_file") task(arg);
     return pdPASS;
 }
+inline void vTaskDelete(TaskHandle_t) {}
 inline void vTaskDelay(TickType_t) {}
 inline unsigned uxTaskGetStackHighWaterMark(TaskHandle_t) { return 4096; }
 
@@ -88,10 +90,24 @@ inline int nvs_set_blob(const nvs_handle_t& h, const char* key, const void* data
     return ESP_OK;
 }
 inline int nvs_erase_key(const nvs_handle_t& h, const char* key) {
-    return board->nvs.erase(h + key) ? ESP_OK : ESP_FAIL;
+    return board->nvs.erase(h + key) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
 }
 inline int nvs_commit(const nvs_handle_t&) { return ESP_OK; }
 inline void nvs_close(const nvs_handle_t&) {}
+
+// ---------------------------------------------------------------- the partition with the number
+enum { ESP_PARTITION_TYPE_DATA = 1 };
+using esp_partition_subtype_t = int;
+struct esp_partition_t {};
+inline const esp_partition_t* esp_partition_find_first(int, int, const char*) {
+    static const esp_partition_t number;
+    return &number;
+}
+inline int esp_partition_read(const esp_partition_t*, size_t, void* out, size_t size) {
+    std::memset(out, 0xFF, size);
+    std::memcpy(out, board->number.data(), std::min(size, board->number.size()));
+    return ESP_OK;
+}
 
 // ---------------------------------------------------------------- Wi-Fi and ESP-NOW
 struct esp_netif_t {};
@@ -173,6 +189,7 @@ struct httpd_req_t {
     const HttpRequest* in;
     HttpReply* out;
     size_t read;
+    int* handle;
 };
 using httpd_handle_t = int*;
 enum { HTTP_GET, HTTP_POST };
@@ -243,6 +260,18 @@ inline int httpd_resp_set_hdr(httpd_req_t* r, const char* k, const char* v) {
     r->out->headers[k] = v;
     return ESP_OK;
 }
+inline int httpd_send(httpd_req_t* r, const char* data, size_t size) {
+    const size_t n = std::min(size, size_t{5000}); // not always everything at once
+    r->out->raw.append(data, n);
+    return static_cast<int>(n);
+}
+inline int httpd_req_async_handler_begin(httpd_req_t* r, httpd_req_t** out) {
+    *out = r;
+    return ESP_OK;
+}
+inline int httpd_req_async_handler_complete(httpd_req_t*) { return ESP_OK; }
+inline int httpd_req_to_sockfd(httpd_req_t*) { return 1; }
+inline int httpd_sess_trigger_close(httpd_handle_t, int) { return ESP_OK; }
 inline int httpd_resp_send(httpd_req_t* r, const char* data, size_t size) {
     r->out->body.assign(data, size);
     return ESP_OK;

@@ -23,6 +23,6 @@ credentials, device identifiers, or captured traffic.
 
 Messages and receipts are authenticated and protected against replay, and pairing needs a code that two
 people compare. Still open: a four-digit PIN can be guessed from a copy of the flash unless the firmware is
-built with `-EncryptStorage`; there is no secure boot; SOS is open and unauthenticated by design; radio
+built with `-EncryptStorage`; there is no secure boot; SOS is open and unauthenticated by design, and so are the search for a radio by its number and the nick in the answer; radio
 metadata is visible; nobody outside the team has reviewed the cryptography, and this version has not run on
-the boards yet. The legacy ESP32-C3 path is unsafe and rejected by the release profile.
+the boards yet.

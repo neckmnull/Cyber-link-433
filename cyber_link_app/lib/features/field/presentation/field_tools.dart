@@ -9,9 +9,14 @@ import '../../../core/backend/wire_codec.dart';
 import '../../../shared/models/message.dart';
 import '../../../shared/widgets/ui_components.dart';
 
-bool _send(BuildContext context, String wire, {bool urgent = false}) {
+bool _send(
+  BuildContext context,
+  String wire, {
+  bool urgent = false,
+  bool group = false,
+}) {
   final sent = AppControllerScope.of(context).radio
-      .sendField(wire, urgent: urgent);
+      .sendField(wire, urgent: urgent, group: group);
   if (!sent) {
     showAppSnackBar(
       context,
@@ -21,24 +26,26 @@ bool _send(BuildContext context, String wire, {bool urgent = false}) {
   return sent;
 }
 
-Future<void> composeCheckIn(BuildContext context) async {
-  final battery = AppControllerScope.of(context).radio.node?.batteryPercent;
+Future<void> composeCheckIn(BuildContext context, {bool group = false}) async {
+  final radio = AppControllerScope.of(context).radio;
   final wire = await showDialog<String>(
     context: context,
-    builder: (_) => _CheckInDialog(battery),
+    builder: (_) => _CheckInDialog(radio.node?.batteryPercent, radio.textLimit),
   );
-  if (wire != null && context.mounted) _send(context, wire);
+  if (wire != null && context.mounted) _send(context, wire, group: group);
 }
 
-Future<void> composeMedevac(BuildContext context) async {
+Future<void> composeMedevac(BuildContext context, {bool group = false}) async {
   final controller = AppControllerScope.of(context);
   final result = await showDialog<(String, bool)>(
     context: context,
-    builder: (_) => const _MedevacDialog(),
+    builder: (_) => _MedevacDialog(controller.radio.textLimit),
   );
   if (result == null || !context.mounted) return;
-  if (!_send(context, result.$1, urgent: true) || !result.$2) return;
-  final error = await controller.sendLocation();
+  if (!_send(context, result.$1, urgent: true, group: group) || !result.$2) {
+    return;
+  }
+  final error = await controller.sendLocation(group: group);
   if (error != null && context.mounted) {
     showAppSnackBar(
       context,
@@ -47,28 +54,43 @@ Future<void> composeMedevac(BuildContext context) async {
   }
 }
 
-Future<void> composePoll(BuildContext context) async {
+Future<void> composePoll(BuildContext context, {bool group = false}) async {
   final limit = AppControllerScope.of(context).radio.textLimit;
   final wire = await showDialog<String>(
     context: context,
     builder: (_) => _PollDialog(limit),
   );
-  if (wire != null && context.mounted) _send(context, wire);
+  if (wire != null && context.mounted) _send(context, wire, group: group);
 }
 
-Future<void> composeSketch(BuildContext context) async {
+Future<void> composeSketch(BuildContext context, {bool group = false}) async {
   final wire = await Navigator.of(context)
       .push<String>(MaterialPageRoute(builder: (_) => const SketchPadScreen()));
-  if (wire != null && context.mounted) _send(context, wire);
+  if (wire != null && context.mounted) _send(context, wire, group: group);
 }
 
 // ------------------------------------------------------------------ dialogs
 
+/// The dialog returns [result]; null: it cannot be sent yet.
+List<Widget> _sendActions(BuildContext context, Object? result) => [
+  TextButton(
+    onPressed: () => Navigator.of(context).pop(),
+    child: const Text('Отмена'),
+  ),
+  FilledButton(
+    onPressed: result == null ? null : () => Navigator.of(context).pop(result),
+    child: const Text('Отправить'),
+  ),
+];
+
 class _CheckInDialog extends StatefulWidget {
-  const _CheckInDialog(this.battery);
+  const _CheckInDialog(this.battery, this.limit);
 
   /// The radio's own reading; null when it runs from a cable.
   final int? battery;
+
+  /// Bytes in one radio packet.
+  final int limit;
 
   @override
   State<_CheckInDialog> createState() => _CheckInDialogState();
@@ -85,9 +107,16 @@ class _CheckInDialogState extends State<_CheckInDialog> {
     super.dispose();
   }
 
+  String get _wire => widget.battery == null
+      ? '${kCheckInLabels[_status]}. Человек: $_people. ${_note.text}'.trim()
+      : encodeCheckIn(_status, widget.battery!, _people, _note.text);
+
   @override
   Widget build(BuildContext context) {
     final battery = widget.battery;
+    final wire = _wire;
+    final bytes = utf8Length(wire);
+    final tooLong = bytes > widget.limit;
     return AlertDialog(
       title: const Text('Отметка о состоянии'),
       content: SingleChildScrollView(
@@ -137,28 +166,19 @@ class _CheckInDialogState extends State<_CheckInDialog> {
             TextField(
               controller: _note,
               maxLength: 48,
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(labelText: 'Заметка'),
             ),
+            if (tooLong)
+              Text(
+                'Слишком длинно для одного радиопакета: '
+                '$bytes байт из ${widget.limit}. Сократите заметку.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Отмена'),
-        ),
-        FilledButton(
-          onPressed: () {
-            Navigator.of(context).pop(
-              battery == null
-                  ? '${kCheckInLabels[_status]}. Человек: $_people. ${_note.text}'
-                        .trim()
-                  : encodeCheckIn(_status, battery, _people, _note.text),
-            );
-          },
-          child: const Text('Отправить'),
-        ),
-      ],
+      actions: _sendActions(context, tooLong ? null : wire),
     );
   }
 }
@@ -172,7 +192,10 @@ const List<String> _injuryPresets = <String>[
 ];
 
 class _MedevacDialog extends StatefulWidget {
-  const _MedevacDialog();
+  const _MedevacDialog(this.limit);
+
+  /// Bytes in one radio packet.
+  final int limit;
 
   @override
   State<_MedevacDialog> createState() => _MedevacDialogState();
@@ -192,81 +215,84 @@ class _MedevacDialogState extends State<_MedevacDialog> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Медкарта'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final MapEntry(:key, :value) in kUrgencyLabels.entries)
-                ChoiceChip(
-                  label: Text(value),
-                  selected: _urgency == key,
-                  onSelected: (_) => setState(() => _urgency = key),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _injury,
-            maxLength: 24,
-            decoration: const InputDecoration(labelText: 'Что случилось'),
-          ),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final preset in _injuryPresets)
-                ActionChip(
-                  label: Text(preset),
-                  onPressed: () => setState(() => _injury.text = preset),
-                ),
-            ],
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('В сознании'),
-            value: _conscious,
-            onChanged: (v) => setState(() => _conscious = v),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Приложить координаты'),
-            subtitle: const Text('Отдельным сообщением после медкарты'),
-            value: _withPosition,
-            onChanged: (v) => setState(() => _withPosition = v),
-          ),
-          TextField(
-            controller: _note,
-            maxLength: 48,
-            decoration: const InputDecoration(labelText: 'Заметка'),
-          ),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Отмена'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.of(context).pop((
-          encodeMedevac(
-            _urgency,
-            conscious: _conscious,
-            injury: _injury.text,
-            note: _note.text,
-          ),
-          _withPosition,
-        )),
-        child: const Text('Отправить'),
-      ),
-    ],
+  String get _wire => encodeMedevac(
+    _urgency,
+    conscious: _conscious,
+    injury: _injury.text,
+    note: _note.text,
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final wire = _wire;
+    final bytes = utf8Length(wire);
+    final tooLong = bytes > widget.limit;
+    return AlertDialog(
+      title: const Text('Медкарта'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final MapEntry(:key, :value) in kUrgencyLabels.entries)
+                  ChoiceChip(
+                    label: Text(value),
+                    selected: _urgency == key,
+                    onSelected: (_) => setState(() => _urgency = key),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _injury,
+              maxLength: 24,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Что случилось'),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final preset in _injuryPresets)
+                  ActionChip(
+                    label: Text(preset),
+                    onPressed: () => setState(() => _injury.text = preset),
+                  ),
+              ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('В сознании'),
+              value: _conscious,
+              onChanged: (v) => setState(() => _conscious = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Приложить координаты'),
+              subtitle: const Text('Отдельным сообщением после медкарты'),
+              value: _withPosition,
+              onChanged: (v) => setState(() => _withPosition = v),
+            ),
+            TextField(
+              controller: _note,
+              maxLength: 48,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Заметка'),
+            ),
+            if (tooLong)
+              Text(
+                'Слишком длинно для одного радиопакета: '
+                '$bytes байт из ${widget.limit}. Сократите текст.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ],
+        ),
+      ),
+      actions: _sendActions(context, tooLong ? null : (wire, _withPosition)),
+    );
+  }
 }
 
 class _PollDialog extends StatefulWidget {
@@ -329,18 +355,10 @@ class _PollDialogState extends State<_PollDialog> {
         ],
       ),
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Отмена'),
-      ),
-      FilledButton(
-        onPressed: _wire == null || utf8Length(_wire!) > widget.limit
-            ? null
-            : () => Navigator.of(context).pop(_wire),
-        child: const Text('Отправить'),
-      ),
-    ],
+    actions: _sendActions(
+      context,
+      _wire == null || utf8Length(_wire!) > widget.limit ? null : _wire,
+    ),
   );
 }
 
@@ -498,27 +516,48 @@ class _SketchPainter extends CustomPainter {
 
 /// Who voted for what. Only votes that reached the other side count: a vote
 /// from the air, or my own vote once the radio confirmed delivery.
-typedef PollVotes = ({String? mine, MessageStatus? mineStatus, String? theirs});
+typedef PollVotes = ({
+  String? mine,
+  MessageStatus? mineStatus,
+  String? theirs,
+  Map<String, String> byVoter,
+});
 
 PollVotes votesFor(ChatMessage poll, List<ChatMessage> messages) {
   final payload = poll.field;
-  if (payload is! Poll) return (mine: null, mineStatus: null, theirs: null);
+  if (payload is! Poll) {
+    return (
+      mine: null,
+      mineStatus: null,
+      theirs: null,
+      byVoter: const <String, String>{},
+    );
+  }
   final quote = String.fromCharCodes(poll.preview.runes.take(28));
   String? mine;
   MessageStatus? mineStatus;
   String? theirs;
+  final byVoter = <String, String>{};
   for (final m in messages) {
+    if (m.group != poll.group) continue;
     final vote = m.vote;
     if (vote == null || m.quote?.trim() != quote.trim()) continue;
     if (!payload.options.contains(vote)) continue;
     if (m.incoming) {
       theirs = vote;
+      final voter = poll.group ? (m.who ?? 'участник') : 'собеседник';
+      byVoter[voter] = vote;
     } else {
       mine = vote;
       mineStatus = m.status;
     }
   }
-  return (mine: mine, mineStatus: mineStatus, theirs: theirs);
+  return (
+    mine: mine,
+    mineStatus: mineStatus,
+    theirs: theirs,
+    byVoter: Map<String, String>.unmodifiable(byVoter),
+  );
 }
 
 class FieldCard extends StatelessWidget {
@@ -627,14 +666,17 @@ class FieldCard extends StatelessWidget {
               child: OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   foregroundColor: textColor,
-                  minimumSize: const Size(0, 40),
+                  minimumSize: const Size(0, 48),
                 ),
                 onPressed: onVote == null ? null : () => onVote!(option),
                 child: Text(
                   [
                     option,
                     if (votes?.mine == option) 'вы',
-                    if (votes?.theirs == option) 'собеседник',
+                    for (final entry
+                        in votes?.byVoter.entries ??
+                            const <MapEntry<String, String>>[])
+                      if (entry.value == option) entry.key,
                   ].join(' · '),
                 ),
               ),

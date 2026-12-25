@@ -20,7 +20,11 @@ void main() {
         !kIsWeb && !_demo && defaultTargetPlatform == TargetPlatform.android
         ? const MethodChannel('cyberlink/background')
         : null,
-    radio: RadioBackend(_demo ? DemoNodeTransport() : createNodeTransport()),
+    radio: RadioBackend(
+      _demo
+          ? DemoNodeTransport(invite: 'Поход', nick: 'Lev')
+          : createNodeTransport(),
+    ),
     settingsRepository: PersistentSettingsRepository(),
     userProfileRepository: PersistentUserProfileRepository(),
   );

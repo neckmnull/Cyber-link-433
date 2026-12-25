@@ -12,70 +12,74 @@ class SettingsScreen extends StatelessWidget {
     final controller = AppControllerScope.of(context);
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: MainAppBar(title: 'Настройки'),
+      appBar: const MainAppBar(title: 'Настройки'),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
-          SettingsTile(
-            icon: Icons.person_outline,
-            title: 'Мой профиль',
-            subtitle: 'Ник, имя пользователя, биография, аватар',
-            onTap: () => Navigator.of(context).pushNamed('/ownProfile'),
-          ),
-          SettingsTile(
-            icon: Icons.people_outline,
-            title: 'Собеседник и ключ',
-            subtitle: 'Проверка ключа и имя собеседника',
-            onTap: () => Navigator.of(context).pushNamed('/contacts'),
-          ),
-          SettingsTile(
-            icon: Icons.palette_outlined,
-            title: 'Оформление',
-            subtitle: 'Тема, шрифт, фон чата, размер текста',
-            onTap: () => Navigator.of(context).pushNamed('/appearance'),
-          ),
-          if (controller.background != null)
-            SettingsSwitch(
-              title: 'Уведомления в фоне',
-              subtitle: 'Новые сообщения и открытые SOS без текста. Работают и при блокировке приложения.',
-              value: controller.settings.notifications,
-              onChanged: (enabled) async {
-                if (enabled &&
-                    !await showConfirmation(
-                      context,
-                      title: 'Разрешить уведомления?',
-                      message: 'Для приёма при выключенном экране Android покажет постоянное уведомление об опросе рации. Это расходует заряд. При сообщении или SOS появится только «Новое сообщение». Опрос остановится при завершении сеанса, блокировке рации или через две минуты без связи.',
-                      confirmLabel: 'Продолжить',
-                    )) {
-                  return;
-                }
-                if (!context.mounted) return;
-                final ok = await controller.setNotifications(enabled);
-                if (!ok && context.mounted) {
-                  showAppSnackBar(
-                    context,
-                    'Проверьте разрешение уведомлений в настройках Android.',
-                  );
-                }
-              },
-            ),
-          SettingsTile(
-            icon: Icons.shield_outlined,
-            title: 'Безопасность',
-            subtitle: 'Автоблокировка, удаление переписки',
-            onTap: () => Navigator.of(context).pushNamed('/security'),
-          ),
-          SettingsTile(
-            icon: Icons.accessibility_new_outlined,
-            title: 'Доступность',
-            subtitle: 'Масштаб текста, контраст, крупные элементы',
-            onTap: () => Navigator.of(context).pushNamed('/accessibility'),
-          ),
-          SettingsTile(
-            icon: Icons.info_outlined,
-            title: 'О приложении',
-            subtitle: 'Назначение и ограничения',
-            onTap: () => Navigator.of(context).pushNamed('/about'),
+          SettingsGroup(
+            rows: [
+              SettingsTile(
+                icon: Icons.person_outline,
+                title: 'Мой профиль',
+                subtitle: 'Ник, имя пользователя, биография, аватар',
+                onTap: () => Navigator.of(context).pushNamed('/ownProfile'),
+              ),
+              SettingsTile(
+                icon: Icons.people_outline,
+                title: 'Собеседник и ключ',
+                subtitle: 'Проверка ключа и имя собеседника',
+                onTap: () => Navigator.of(context).pushNamed('/contacts'),
+              ),
+              SettingsTile(
+                icon: Icons.palette_outlined,
+                title: 'Оформление',
+                subtitle: 'Тема, палитры, шрифт, фон чата, размер текста',
+                onTap: () => Navigator.of(context).pushNamed('/appearance'),
+              ),
+              if (controller.background != null)
+                SettingsSwitch(
+                  title: 'Уведомления в фоне',
+                  subtitle: 'Новые сообщения и открытые SOS без текста. Работают и при блокировке приложения.',
+                  value: controller.settings.notifications,
+                  onChanged: (enabled) async {
+                    if (enabled &&
+                        !await showConfirmation(
+                          context,
+                          title: 'Разрешить уведомления?',
+                          message: 'Для приёма при выключенном экране Android покажет постоянное уведомление об опросе рации. Это расходует заряд. При сообщении появится только «Новое сообщение», при SOS — «Получен сигнал SOS» без текста. Опрос остановится при завершении сеанса, блокировке рации или через две минуты без связи.',
+                          confirmLabel: 'Продолжить',
+                        )) {
+                      return;
+                    }
+                    if (!context.mounted) return;
+                    final ok = await controller.setNotifications(enabled);
+                    if (!ok && context.mounted) {
+                      showAppSnackBar(
+                        context,
+                        'Проверьте разрешение уведомлений в настройках Android.',
+                      );
+                    }
+                  },
+                ),
+              SettingsTile(
+                icon: Icons.shield_outlined,
+                title: 'Безопасность',
+                subtitle: 'Автоблокировка, удаление переписки',
+                onTap: () => Navigator.of(context).pushNamed('/security'),
+              ),
+              SettingsTile(
+                icon: Icons.accessibility_new_outlined,
+                title: 'Доступность',
+                subtitle: 'Масштаб текста, контраст, крупные элементы',
+                onTap: () => Navigator.of(context).pushNamed('/accessibility'),
+              ),
+              SettingsTile(
+                icon: Icons.info_outlined,
+                title: 'О приложении',
+                subtitle: 'Назначение и ограничения',
+                onTap: () => Navigator.of(context).pushNamed('/about'),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           Padding(

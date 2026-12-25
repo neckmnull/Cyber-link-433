@@ -7,9 +7,11 @@ import '../../../app/shell.dart';
 import '../../../app/state/app_controller.dart';
 import '../../../core/backend/radio_backend.dart';
 import '../../../shared/models/message.dart';
+import '../../../shared/models/node_state.dart';
 import '../../../shared/models/trust.dart';
 import '../../../shared/widgets/connection_indicator.dart';
 import '../../../shared/widgets/ui_components.dart';
+import '../../groups/presentation/group_style.dart';
 
 String _ago(DateTime? time) {
   if (time == null) return 'ещё не было';
@@ -83,6 +85,7 @@ class NetworkScreen extends StatefulWidget {
 class _NetworkScreenState extends State<NetworkScreen> {
   List<int?>? _ping;
   bool _pinging = false;
+  bool _resuming = false;
 
   /// While the finger is on the slider; the radio is told once at the end.
   int? _hopLimit;
@@ -138,7 +141,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
       'Опросов: успешно ${radio.pollsOk}, без ответа ${radio.pollsFailed}, '
           'последний отклик ${radio.rttMs ?? '-'} мс',
       if (node != null) ...[
-        'Рация №${node.node}, хранилище ${node.vault.name}, '
+        'Рация ${node.name}, хранилище ${node.vault.name}, '
             'сигнал ${node.rssi ?? '-'} дБм / ${node.snr ?? '-'} дБ',
         'Канал: ${node.e2ee ? 'установлен' : 'нет'}, модуль ${node.pod}, MTU ${node.mtu}',
         if (node.relay != null)
@@ -162,9 +165,21 @@ class _NetworkScreenState extends State<NetworkScreen> {
     final status = linkStatusOf(radio);
     final trust = controller.peerTrust;
     final pending = [
-      for (final m in radio.messages)
-        if (!m.incoming && !m.old && m.status != MessageStatus.delivered) m,
+      for (final m in radio.allMessages)
+        if (!m.incoming && m.status != MessageStatus.delivered) m,
     ];
+    final lastPersonal = radio.messages.lastOrNull;
+    final lastPersonalFailed =
+        lastPersonal != null &&
+        !lastPersonal.incoming &&
+        (lastPersonal.status == MessageStatus.failed ||
+            lastPersonal.status == MessageStatus.unknown);
+    final showResume =
+        radio.online &&
+        radio.session == SessionState.active &&
+        node != null &&
+        node.vault == VaultState.armed &&
+        (node.resuming || (node.peerKey.isNotEmpty && lastPersonalFailed));
     final ping = _ping;
     final answered = ping?.whereType<int>().toList() ?? const <int>[];
 
@@ -209,7 +224,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                   ? Icons.verified_user_outlined
                   : Icons.gpp_maybe_outlined,
             ),
-            title: Text(controller.settings.peerName),
+            title: Text(controller.peerName),
             subtitle: Text('${trust.label} · ${status.label}'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).pushNamed('/contacts'),
@@ -224,6 +239,41 @@ class _NetworkScreenState extends State<NetworkScreen> {
                         'пакет',
             ),
           ),
+          if (showResume)
+            if (node.resuming)
+              const ListTile(
+                minTileHeight: 56,
+                leading: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                title: Text('Идёт поиск второй рации…'),
+                subtitle: Text('Восстанавливаем связь с прежней рацией'),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: const Icon(Icons.sync),
+                    label: const Text('Восстановить связь'),
+                    onPressed: _resuming
+                        ? null
+                        : () async {
+                            setState(() => _resuming = true);
+                            final error = await radio.resumeLink();
+                            if (!context.mounted) return;
+                            setState(() => _resuming = false);
+                            if (error != null) showAppSnackBar(context, error);
+                          },
+                  ),
+                ),
+              ),
           SectionHeader('Очередь (${pending.length})'),
           if (pending.isEmpty) const ListTile(title: Text('Очередь пуста')),
           for (final m in pending)
@@ -231,6 +281,8 @@ class _NetworkScreenState extends State<NetworkScreen> {
               leading: Icon(switch (m.status) {
                 MessageStatus.queued => Icons.schedule,
                 MessageStatus.transmitting => Icons.cell_tower,
+                MessageStatus.partial => Icons.timelapse,
+                MessageStatus.unknown => Icons.help_outline,
                 _ => Icons.error_outline,
               }),
               title: Text(
@@ -238,14 +290,17 @@ class _NetworkScreenState extends State<NetworkScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              subtitle: Text('${m.status.label} · ${clockTime(m.createdAt)}'),
+              subtitle: Text(
+                '${m.group ? groupStatusDisplay(m).semantics : m.status.label}'
+                ' · ${messageTime(m)}',
+              ),
               trailing: switch (m.status) {
                 MessageStatus.queued => IconButton(
                   tooltip: 'Убрать из очереди',
                   icon: const Icon(Icons.close),
                   onPressed: () => radio.cancel(m.id),
                 ),
-                MessageStatus.failed => IconButton(
+                _ when m.status.canRetry => IconButton(
                   tooltip: 'Повторить отправку',
                   icon: const Icon(Icons.refresh),
                   onPressed: () => radio.retry(m.id),
@@ -393,8 +448,8 @@ class _NetworkScreenState extends State<NetworkScreen> {
             const Padding(
               padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
               child: Text(
-                'Ключи хранятся на карте памяти рации в зашифрованном виде. '
-                'Без карты рации берут новые ключи при каждом включении.',
+                'Ключи и переписка хранятся в рации в зашифрованном виде, '
+                'в том числе без карты памяти.',
               ),
             ),
           ],

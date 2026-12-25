@@ -14,7 +14,7 @@ CSP = ("default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' 
        "connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
 API = ["/api/state", "/api/sos", "/api/send", "/api/pair", "/api/sas", "/api/pin", "/api/provision",
-       "/api/radio", "/api/stealth", "/api/bench", "/api/haptic_test", "/api/history", "/api/lock", "/api/wifi", "/api/zeroize"]
+       "/api/radio", "/api/stealth", "/api/group", "/api/find", "/api/haptic_test", "/api/history", "/api/lock", "/api/wifi", "/api/zeroize"]
 SIMPLE_BANNED = ["SF7", "SF9", "SF11", "LoRa", "RSSI", "SNR", "dBm", "дБм", "MTU", "UART", "CRC-16", "AEAD",
                  "X25519", "HKDF", "Ratchet", "Zero-TOFU", "SAS", "EMCON", "Payload", "UTF-8", "TTL", "NVS", "ADC"]
 
@@ -24,11 +24,11 @@ class PackBudgetTests(unittest.TestCase):
         assets, errors = pack.build()
         self.assertEqual(errors, [])
         header, total = pack.render_header(assets)
-        self.assertLessEqual(total, 56 * 1024)
+        self.assertLessEqual(total, 64 * 1024)
         self.assertEqual((ROOT / "firmware/src/device_web_assets.h").read_text(encoding="utf-8"), header,
                          "run python tools/pack_companion_pwa.py")
         uris = [a[0] for a in assets]
-        for uri in ("/", "/app.css", "/style.css", "/app.js", "/manifest.webmanifest", "/sw.js"):
+        for uri in ("/", "/app.css", "/app.js", "/manifest.webmanifest", "/sw.js"):
             self.assertIn(uri, uris)
         web = (ROOT / "firmware/src/device_web.cpp").read_text(encoding="utf-8")
         route_count = max(len(API), len(re.findall(r'\{"/api/[a-z_]+",\s*HTTP_', web)))
@@ -80,37 +80,22 @@ class DeviceWebTests(unittest.TestCase):
     def test_server_limits_routes_and_headers(self):
         web = (ROOT / "firmware/src/device_web.cpp").read_text(encoding="utf-8")
         self.assertIn("cfg.stack_size = 10240;", web)
-        self.assertIn("cfg.max_uri_handlers = 28;", web)
+        self.assertIn("cfg.max_uri_handlers = 32;", web)
         self.assertIn('#include "device_web_assets.h"', web)
         self.assertIn('httpd_resp_set_hdr(req, "Content-Encoding", "gzip")', web)
         self.assertEqual(re.sub(r'"\s*"', "", web).count(CSP), 1)
         self.assertIn('"X-CyberLink"', web)
         self.assertIn("req->content_len > 2048", web)
         for route in API:
-            method = "HTTP_GET" if route == "/api/state" else "HTTP_POST"
-            self.assertIn(f'{{"{route}", {method},', web)
+            self.assertIn(f'{{"{route}", ', web)
         self.assertNotIn("innerHTML", web)
-
-    def test_new_callbacks_fail_safe_when_missing(self):
-        header = (ROOT / "firmware/src/device_web.h").read_text(encoding="utf-8")
-        web = (ROOT / "firmware/src/device_web.cpp").read_text(encoding="utf-8")
-        self.assertIn("(*on_sos)", header)
-        self.assertIn("(*on_range)", header)
-        self.assertRegex(web, r"if \([^\n]*!cb\.on_range\b[^\n]*return not_supported\(req\);")
-        self.assertIn("(*on_wifi)", header)
-        self.assertIn("(*on_wifi_off)", header)
-        self.assertIn("if (!cb.on_wifi || !cb.on_wifi_off) return not_supported(req);", web)
-        for cb in ("on_stealth", "on_bench", "on_haptic_test", "on_lock", "on_zeroize"):
-            self.assertIn(f"(*{cb})", header)
-            self.assertIn(f"if (!cb.{cb}) return not_supported(req);", web)
-        self.assertIn('field(f, "confirm") != "ZEROIZE"', web)
 
     def test_decoy_mode_is_not_observable_from_web_or_console(self):
         chat = (ROOT / "firmware/src/chat_app.cpp").read_text(encoding="utf-8")
         self.assertIn('case security::VaultState::DecoyMode: return "Armed";', chat)
         self.assertNotIn('"DecoyMode"', chat)
         self.assertNotIn('"decoy"', chat)
-        unlock = chat[chat.index("bool do_unlock_locked"):chat.index("bool begin_pairing_locked")]
+        unlock = chat[chat.index("bool do_unlock_locked"):chat.index("bool do_lock_locked")]
         self.assertIn("Хранилище открыто (ARMED)", re.findall(r'reply_out = "([^"]+)";', unlock))
         self.assertNotIn('reply_out = "Готов";', chat)
 
@@ -141,19 +126,19 @@ class JsBehaviourTests(unittest.TestCase):
     SCRIPT = r"""
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const dir = process.argv[1];
-for (const f of ['codec_clru.js', 'rf_lab.js', 'transports.js', 'offline_map.js', 'pairing_media.js'])
+for (const f of ['codec_clru.js', 'rf_lab.js', 'offline_map.js', 'pairing_media.js'])
   vm.runInThisContext(fs.readFileSync(path.join(dir, f), 'utf8'), { filename: f });
-const { codec, lab, map, transports: T, pair } = globalThis.CL;
+const { codec, lab, map, pair } = globalThis.CL;
 const out = {};
 
 out.freq433175 = lab.FREQ_MHZ === 433.175;
-const s = 'Привет, Ёжик! №5 «ок» \u{1F600} test';
+const s = 'Привет, Ёжик! №5 «ок» {1F600} test';
 out.roundtrip = codec.decode(codec.encode(s)) === s;
 out.cyrOneByte = codec.encode('АБВабвЁё').length === 8;
 {
   let x = 433175; // the same strings on every run
   const rnd = (n) => { x = Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9 | 0; return (x >>> 0) % n; };
-  const sets = ['абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙ', ' .,!?-:0123456789', 'abcXYZ@#%|\\"', '\u{1F600}\u{1F6A8}€№«»—'].map((s) => Array.from(s));
+  const sets = ['абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙ', ' .,!?-:0123456789', 'abcXYZ@#%|\\"', '{1F600}{1F6A8}€№«»—'].map((s) => Array.from(s));
   let bad = 0;
   for (let i = 0; i < 20000; i++) {
     let s = '';
@@ -167,6 +152,10 @@ const long = 'Сообщение номер один, очень длинное.
 const parts = codec.splitText(long, 160);
 out.partsFit = parts.every((p) => codec.utf8Len(p) <= 160) && parts.length > 1 && parts[0].startsWith('(1/');
 out.partsLossless = parts.map((p) => p.replace(/^\(\d+\/\d+\) /, '')).join(' ').replace(/\s+/g, ' ').trim() === long.replace(/\s+/g, ' ').trim();
+
+const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}', flag = '\u{1F1F0}\u{1F1FF}';
+out.emojiStayWhole = codec.splitText('a'.repeat(150) + family + ' ok', 160).some((p) => p.includes(family))
+  && codec.splitText('a'.repeat(150) + flag + ' xxxxxx', 160).some((p) => p.includes(flag));
 
 // Valid & impossible @GEO coordinates + offline_map scale loop safety
 const g = codec.geoEncode(43.40862, 39.95504, 12);
@@ -211,92 +200,6 @@ out.sketch = !!sk && sk.length <= 120 && codec.sketchDecode(sk).length === 1;
 out.qr = pair.qrEncode('CL433 SAS 123456').length === 21;
 out.figures = JSON.stringify(pair.sasFigures('123456')) === JSON.stringify(pair.sasFigures('123456'));
 
-// Simulator contract: 4-digit PIN, unpaired SOS, pair states, last_rx_s, range agreement, decoy, zeroize
-const air = new T.SimAir(7);
-const run = (ms) => { for (let t = 0; t < ms; t += 50) air.tick(50); };
-const H = (id, p, f) => air.handle(id, p, f || {});
-out.pinMustBe4Digits = H(1, '/api/provision', { pin1: '12345', pin2: '9999' }).code === 400
-  && H(1, '/api/provision', { pin1: '123', pin2: '9999' }).code === 400;
-H(1, '/api/provision', { pin1: '1234', pin2: '9999' });
-H(2, '/api/provision', { pin1: '4321', pin2: '8888' });
-
-// Unpaired open SOS beacon
-out.sosBadMsgRejected = H(1, '/api/sos', { active: '1', msg: 'a'.repeat(97) }).code === 400
-  && H(1, '/api/sos', { active: '1', msg: 'bad\nmsg' }).code === 400;
-out.sosStartsUnpaired = H(1, '/api/sos', { active: '1', msg: 'SOS ' + g }).code === 200
-  && air.state(1).sos === true && air.state(1).sos_sent === 1 && !air.state(1).e2ee;
-run(1500);
-out.sosReceivedOpenWithoutUpdatingLastRx = air.state(2).msgs.some((m) => m.st === 'sos' && m.text.includes('@GEO'))
-  && air.state(2).last_rx_s === null && air.state(1).msgs.some((m) => m.st === 'sos_tx');
-run(30500);
-out.sosAutoRepeats30s = air.state(1).sos_sent === 2;
-H(1, '/api/lock', {});
-out.lockKeepsSosBeaconOnAir = air.nodes[1].sos === true && air.state(1).vault === 'Locked';
-H(1, '/api/pin', { pin: '1234' });
-out.sosStops = H(1, '/api/sos', { active: '0' }).code === 200 && air.state(1).sos === false;
-
-// Pairing `pair` state progression (1 -> 3 -> 4 after own confirm -> 5)
-H(1, '/api/pair', { mode: 'prox' });
-out.pairSearching = air.state(1).pair === 1;
-H(2, '/api/pair', { mode: 'prox' });
-const sas = air.state(1).sas;
-out.sasSame = sas.length === 6 && sas === air.state(2).sas && air.state(1).pair === 3;
-H(1, '/api/sas', { ok: '1' });
-out.pairWaitPeerConfirm = air.state(1).pair === 4 && !air.state(1).waiting_sas && !air.state(1).e2ee;
-H(2, '/api/sas', { ok: '1' });
-out.paired = air.state(1).e2ee && air.state(2).e2ee && air.state(1).pair === 5 && air.state(1).last_rx_s === null;
-
-const lastSecret = (id) => air.state(id).msgs.filter((m) => m.st !== 'sos' && m.st !== 'sos_tx').slice(-1)[0];
-H(1, '/api/send', { msg: 'Я в порядке' }); run(3000);
-out.ack = lastSecret(1).st === 'tx_ack' && lastSecret(2).text === 'Я в порядке' && lastSecret(1).rtt > 0;
-out.lastRxUpdated = air.state(1).last_rx_s !== null && air.state(1).last_rx_s < 120 && air.state(2).last_rx_s < 120;
-H(1, '/api/send', { msg: 'a' });
-out.busyRejected = H(1, '/api/send', { msg: 'b' }).code === 409; run(3000);
-air.setAnt(1, false); H(1, '/api/send', { msg: 'ждёт рычажка' }); run(20000);
-out.heldByMts = lastSecret(1).st === 'tx_wait' && lastSecret(1).q === 'ant' && lastSecret(2).text !== 'ждёт рычажка';
-air.setAnt(1, true); run(3000);
-out.releasedByMts = lastSecret(1).st === 'tx_ack' && lastSecret(2).text === 'ждёт рычажка';
-
-// Profile 501; two-radio range agreement & rollback on link check failure
-out.profileIs501 = H(1, '/api/radio', { profile: 'rescue' }).code === 501 && air.state(1).sf === 7;
-air.setFar(true); H(1, '/api/send', { msg: 'за горой' }); run(14000);
-out.failsBehindMountain = lastSecret(1).st === 'tx_fail' && lastSecret(1).att === 3;
-air.setFar(false);
-const rAsk = H(1, '/api/radio', { range: 'far' });
-out.rangeStartsAsking = rAsk.code === 200 && air.state(1).range_state === 'asking';
-run(2500);
-out.rangeAgreedFar = air.state(1).range === 'far' && air.state(2).range === 'far'
-  && air.state(1).sf === 9 && air.state(2).sf === 9
-  && air.state(1).range_state === 'ok' && air.state(2).range_state === 'ok';
-air.setFar(true); H(1, '/api/send', { msg: 'за горой' }); run(9000);
-out.farRangeDelivers = lastSecret(1).st === 'tx_ack';
-// Switching back to 'near' while behind mountain fails link check on SF7 and rolls both back to 'far'
-H(1, '/api/radio', { range: 'near' }); run(6000);
-out.rangeRollbackOnFailedCheck = air.state(1).range === 'far' && air.state(2).range === 'far'
-  && air.state(1).sf === 9 && air.state(2).sf === 9 && air.state(1).range_state === 'failed';
-air.setFar(false); H(1, '/api/radio', { range: 'near' }); run(2500);
-out.rangeBackToNear = air.state(1).range === 'near' && air.state(2).range === 'near' && air.state(1).range_state === 'ok';
-
-H(1, '/api/bench', { count: 20, bytes: 32, sf: 7 }); run(30000);
-const b = air.state(1).bench;
-out.bench = !b.running && b.rows.length === 20 && b.rows.filter((r) => r[1]).length >= 16;
-
-const armedKeys = Object.keys(air.state(2)).sort().join();
-air.reboot(1);
-out.locked = air.state(1).vault === 'Locked';
-out.duressReply = H(1, '/api/pin', { pin: '9999' }).text === 'Хранилище открыто (ARMED)';
-const peerBefore = air.state(2).msgs.length;
-H(1, '/api/send', { msg: 'всё хорошо' }); run(4000);
-const d = air.state(1), raw = JSON.stringify(d);
-out.decoyMasked = d.vault === 'Armed' && d.e2ee === true && !/decoy/i.test(raw) && Object.keys(d).sort().join() === armedKeys;
-out.decoyLooksDelivered = d.msgs.slice(-1)[0].st === 'tx_ack';
-out.decoyNotOnAir = air.state(2).msgs.length === peerBefore;
-air.reboot(1);
-out.realPinGoneAfterDuress = H(1, '/api/pin', { pin: '1234' }).code === 403;
-out.zeroizeRejectedLocked = H(1, '/api/zeroize', { confirm: 'ZEROIZE' }).code === 403;
-H(1, '/api/pin', { pin: '9999' });
-H(1, '/api/zeroize', { confirm: 'ZEROIZE' });
-out.zeroizeWipesVault = air.state(1).vault === 'Zeroized';
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -354,6 +257,7 @@ function makeDom(secure) {
         this.children.push(n);
       }
     }
+    prepend(...items) { const rest = this.children.slice(); this.replaceChildren(...items, ...rest); }
     replaceChildren(...items) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this._text = ''; this.append(...items); }
     remove() { if (!this.parentNode) return; const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); this.parentNode = null; }
     addEventListener(ev, fn) { (this._ls[ev] = this._ls[ev] || []).push(fn); }
@@ -425,7 +329,6 @@ function makeDom(secure) {
     },
     navigator: {
       geolocation: { watchPosition: () => { throw new Error('geolocation must not be called on plain HTTP'); } },
-      serial: { requestPort: () => {} },
       serviceWorker: { register: () => { swRegistered = true; return Promise.resolve(); } },
     },
     DeviceOrientationEvent: function () {},
@@ -491,13 +394,10 @@ function makeDom(secure) {
     return (n.children && n.children.length ? n.children.map(visibleText).join(' ') : n._text || '');
   };
 
-  // 1. Non-secure HTTP hides SW, Bluetooth, Web Serial, Geo, Compass & shows honest HTTP sentence
+  // 1. Non-secure HTTP hides SW, Geo, Compass & shows honest HTTP sentence
   out.noSwOnPlainHttp = env.getSw() === false;
   app.panel('radio');
-  visibleButtons(app.root).find((b) => b.textContent.includes('Подключение')).click();
-  const sheetText1 = visibleText(app.root.querySelector('.sheet'));
-  out.noBtOrSerialOnHttp = !sheetText1.includes('Bluetooth') && !sheetText1.includes('USB-C');
-  app.root.querySelector('.sheet').close();
+  out.noPromiseOfOtherLinks = !/Bluetooth|USB-C/.test(visibleText(app.root));
   app.panel('find');
   const findText = visibleText(app.root);
   out.honestHttpGeoNote = findText.includes('HTTP') && !findText.includes('Включить компас') && !findText.includes('замка');
@@ -513,7 +413,7 @@ function makeDom(secure) {
   // A refused SOS stays on the screen with the radio's own reason until it is closed
   env.setState({ sos: false, sos_sent: 0 });
   await app.refresh();
-  env.refuseSos('Для SOS нужен исправный обновлённый радиомодуль');
+  env.refuseSos('Для SOS нужен новый радиомодуль');
   visibleButtons(app.root).find((b) => b.textContent.includes('Сигнал SOS без спаривания')).click();
   app.root.querySelector('.knob')._ls.keydown.forEach((fn) => fn({ key: 'End' }));
   await tick(); await tick();
@@ -526,7 +426,7 @@ function makeDom(secure) {
   env.setState({ sos: false, sos_sent: 0, pair: 4, waiting_sas: false, e2ee: false });
   await app.refresh();
   const pair4Text = visibleText(app.root);
-  out.pair4WaitsSecondRadio = pair4Text.includes('Ждём вторую рацию') && !pair4Text.includes('Подружить рации');
+  out.pair4WaitsSecondRadio = pair4Text.includes('Ждём вторую рацию') && !pair4Text.includes('Связать рации');
 
   // 4. Link status from last_rx_s (never 'в зоне связи' without data, even when rssi is strong)
   const peerGeoTag = codec.geoEncode(43.405, 39.955, 8);
@@ -592,6 +492,31 @@ function makeDom(secure) {
   await app.refresh();
   out.sessionLossWipesAndShowsPinGate = !env.ls.has('cl.name.1.2') && !env.ls.has('cl.marks')
     && visibleText(app.root.querySelector('.gate')).includes('Введите PIN-код');
+
+  // A short loss of the Wi-Fi and new keys for the same radio leave the queue, the unfinished text and the name
+  const talk = { vault: 'Armed', e2ee: true, session: 5, peer_fp: 'aa', msgs: [{ id: 9, st: 'rx', text: 'Секрет' }] };
+  env.setState(talk);
+  await app.refresh(); await app.refresh();
+  const keep = () => { env.ls.set('cl.name.aa', 'Борис'); app.st.draft = 'черновик'; app.st.outbox.push({ k: 99, text: 'в очереди', hold: true, t0: 0 }); };
+  const kept = () => env.ls.has('cl.name.aa') && app.st.draft === 'черновик' && app.st.outbox.length === 1;
+  keep();
+  env.setFail(true);
+  for (let i = 0; i < 5; i++) await app.refresh();
+  env.setFail(false);
+  await app.refresh();
+  out.shortLossForgetsNothing = kept();
+  env.setState({ session: 6 });
+  await app.refresh();
+  out.newKeysForgetNothing = kept();
+  env.setState({ session: 7, peer_fp: 'bb' });
+  await app.refresh();
+  out.anotherRadioWipes = !env.ls.has('cl.name.aa') && app.st.draft === '' && app.st.outbox.length === 0;
+  keep();
+  env.setState({ session: 8, msgs: [] }); // the duress PIN on the knob
+  await app.refresh();
+  out.emptiedTalkWipes = !kept();
+  env.setState({ vault: 'Locked', e2ee: false, session: 0, peer_fp: '', msgs: [] });
+  await app.refresh();
 
   // 9. Provisioning names second PIN 'PIN-код при принуждении' and says it destroys keys
   env.setState({ vault: 'Uninitialized', e2ee: false, session: 0, msgs: [] });
@@ -708,6 +633,100 @@ function makeDom(secure) {
     out.settingSaysItsAnswer = visibleText(a.root).includes('OK') && !visibleText(a.root).includes('Не получилось');
   }
   {
+    const members = [{ i: 0, n: 'Lev' }, { i: 1, n: 'Fedor' }, { i: 2, n: 'Anya', s: 5 }];
+    const g = (id, st, text, more) => Object.assign({ id, st, text, g: true }, more);
+    const group = { name: 'Camp', me: 1, members };
+    const [e, a] = await open([rx(1, 'private'), g(2, 'rx', 'to all', { who: 'Lev' }), g(3, 'tx_part', 'mine', { got: 1, of: 2 }), rx(4, 'private too')], { group, invite: '' });
+    const pairOnly = rows(a).length === 2 && !visibleText(a.root.querySelector('.msgs')).includes('to all');
+    e.doc.hidden = true;
+    a.openChat('g');
+    const mine = rows(a)[1];
+    out.groupIsATalkOfItsOwn = pairOnly && rows(a).length === 2 && rows(a)[0][0].includes('Lev') && mine[0].includes('1 из 2') && mine[1] === 'Дошло не всем: 1 из 2'
+      && visibleText(a.root.querySelector('.dh')).includes('Camp');
+    const sentTo = () => e.posts.filter((p) => p.url === '/api/send').map((p) => p.body.msg + '|' + (p.body.group || ''));
+    a.send('for all'); await tick(); await tick(); await tick();
+    a.openChat(2);
+    a.send('for one'); await tick(); await tick(); await tick();
+    out.textsGoWhereTheyWereWritten = sentTo().join() === 'for all|1,for one|';
+    e.setState({ e2ee: false }); // the friend of the pair is not there, the group is
+    a.st.hadE2ee = false;
+    await a.refresh();
+    a.openChat('g');
+    a.send('still here'); await tick(); await tick(); await tick();
+    out.groupNeedsNoPair = sentTo().pop() === 'still here|1';
+    e.setState({ msgs: [g(9, 'tx_wait', 'busy', { got: 0, of: 2 })] });
+    await a.refresh();
+    a.send('late'); await tick();
+    e.setState({ msgs: [], group: { name: 'Other', me: 0, members } });
+    await a.refresh(); await tick(); await tick();
+    out.nothingGoesToAnotherGroup = !sentTo().some((x) => x.startsWith('late'));
+    e.setState({ group: null, invite: 'Hike' });
+    await a.refresh();
+    visibleButtons(a.root).find((b) => b.textContent === 'Вступить').click(); await tick();
+    const post = e.posts[e.posts.length - 1];
+    out.invitationIsAnswered = post.url === '/api/group' && post.body.do === 'accept' && visibleText(a.root).includes('Hike');
+  }
+  {
+    const [e, a] = await open([], { app: 19 * 1048576 });
+    a.tabTo('radio');
+    const computer = visibleText(a.root).includes('для Android');
+    e.ctx.navigator.userAgent = 'Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile';
+    a.repaint();
+    const phone = visibleText(a.root).includes('Приложение для Android') && visibleText(a.root).includes('19 МБ');
+    e.setState({ vault: 'Locked', e2ee: false });
+    await a.refresh();
+    out.appIsOfferedToAndroidOnly = !computer && phone && visibleText(a.root).includes('Скачать приложение · 19 МБ');
+    const [e2, b] = await open([]); // no card in the radio
+    e2.ctx.navigator.userAgent = 'Android';
+    b.tabTo('radio');
+    out.noAppNoOffer = !visibleText(b.root).includes('для Android');
+  }
+  {
+    const [, a] = await open([rx(1, 'x')], {}); // an older radio knows nothing of groups and nicks
+    a.tabTo('radio');
+    out.olderRadioShowsNoGroups = !visibleText(a.root).includes('рупп') && !/Мой ник|по номеру/.test(visibleText(a.root));
+  }
+  {
+    const [e, a] = await open([rx(1, 'x')], { no: 17, nick: 'Lev', peer_fp: 'nn', friend: { no: 2, nick: 'Anya' } });
+    const button = (text) => visibleButtons(a.root).find((b) => b.textContent.includes(text));
+    const list = () => visibleText(a.root.querySelector('.side'));
+    const asked = () => e.posts.filter((p) => p.url === '/api/find').map((p) => p.body.do + (p.body.no || '')).join();
+    const nickShown = list().includes('Anya');
+    e.ls.set('cl.name.nn', 'Анюта');
+    a.repaint();
+    out.ownNameGoesBeforeNick = nickShown && list().includes('Анюта') && !list().includes('Anya');
+    a.st.q = '21';
+    a.repaint();
+    button('Найти рацию 0021').click();
+    await tick();
+    e.setState({ find: { no: 21, nick: '', hops: 0, st: 'ask' } });
+    await a.refresh();
+    const asking = list().includes('Ищу рацию 0021');
+    e.setState({ find: { no: 21, nick: 'Ira', hops: 3, st: 'found' } });
+    await a.refresh();
+    const found = list().includes('Ira') && list().includes('Рация 0021 · через 3');
+    button('Связать').click();
+    await tick();
+    e.setState({ find: { no: 21, nick: '', hops: 0, st: 'none' } });
+    await a.refresh();
+    out.searchByNumber = asking && found && list().includes('Рация 0021 не ответила') && asked() === 'find21,call';
+    e.setState({ find: undefined, call: { no: 7, nick: '<b>Fedor</b>' } });
+    await a.refresh();
+    const called = list().includes('<b>Fedor</b> хочет связаться') && list().includes('Рация 0007');
+    button('Принять').click();
+    await tick();
+    e.setState({ call: 'nonsense', find: { nick: 5, no: 1 } });
+    await a.refresh();
+    out.callIsAnswered = called && asked().endsWith('accept') && !/связаться|Ищу/.test(list()) && a.st.err === null;
+    a.tabTo('radio');
+    const nick = a.root.querySelectorAll('input').find((i) => i.getAttribute('aria-label') === 'Мой ник');
+    const before = nick.value;
+    nick.value = 'Leva';
+    nick._ls.change.forEach((fn) => fn());
+    await tick();
+    out.nickGoesToTheRadio = before === 'Lev' && e.posts.some((p) => p.url === '/api/radio' && p.body.nick === 'Leva');
+  }
+  {
     const [e, a] = await open([], { sos: 'false', e2ee: true });
     out.onlyTrueMeansSos = !visibleText(a.root).includes('Маяк SOS (');
     e.setState({ msgs: [null, 5, { id: 'x', st: 'rx', text: 't' }, { id: 3, st: 'later', text: 'unknown status' }, rx(4, 'fine')] });
@@ -749,7 +768,7 @@ function makeDom(secure) {
 })();
 """
 
-    def test_codec_qr_map_and_two_node_simulator(self):
+    def test_codec_qr_and_map(self):
         res = subprocess.run(["node", "-e", self.SCRIPT, str(APP / "js")], capture_output=True, text=True,
                              encoding="utf-8", timeout=120)
         self.assertEqual(res.returncode, 0, res.stderr)

@@ -3,36 +3,50 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app/state/app_gate.dart';
 import '../app/theme/app_theme.dart';
+import '../core/storage/app_settings.dart';
 import '../shared/widgets/ui_components.dart';
 import 'router/app_router.dart';
 import 'state/app_controller.dart';
 
-class StealthMeshApp extends StatelessWidget {
+class StealthMeshApp extends StatefulWidget {
   const StealthMeshApp({super.key, required this.controller});
 
   final AppController controller;
 
   @override
+  State<StealthMeshApp> createState() => _StealthMeshAppState();
+}
+
+class _StealthMeshAppState extends State<StealthMeshApp> {
+  AppSettings? _themedSettings;
+  late ThemeData _lightTheme;
+  late ThemeData _darkTheme;
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return AppControllerScope(
       controller: controller,
       child: AnimatedBuilder(
         animation: controller,
         builder: (context, _) {
           final settings = controller.settings;
+          if (!identical(_themedSettings, settings)) {
+            _themedSettings = settings;
+            _lightTheme = buildAppTheme(settings, Brightness.light);
+            _darkTheme = buildAppTheme(settings, Brightness.dark);
+          }
           final platformBrightness =
               WidgetsBinding.instance.platformDispatcher.platformBrightness;
           return MaterialApp(
             title: 'Cyber-Link',
             debugShowCheckedModeBanner: false,
-            theme: buildAppTheme(settings, Brightness.light),
-            darkTheme: buildAppTheme(settings, Brightness.dark),
-            themeMode: themeModeFor(settings.themeMode, platformBrightness),
-            // Colour change is an effect: standard easing, short duration.
-            themeAnimationStyle: AnimationStyle(
-              duration: Durations.short4,
-              curve: Easing.standard,
-            ),
+            theme: _lightTheme,
+            themeAnimationDuration: Duration.zero,
+            darkTheme: _darkTheme,
+            themeMode: settings.palette == AppPalette.nightVision
+                ? ThemeMode.dark
+                : themeModeFor(settings.themeMode, platformBrightness),
             locale: const Locale('ru'),
             supportedLocales: const <Locale>[Locale('ru'), Locale('en')],
             localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
@@ -47,6 +61,8 @@ class StealthMeshApp extends StatelessWidget {
               final media = MediaQuery.of(context);
               return MediaQuery(
                 data: media.copyWith(
+                  disableAnimations:
+                      media.disableAnimations || settings.reducedMotion,
                   textScaler: TextScaler.linear(
                     media.textScaler.scale(1.0) * settings.textScale,
                   ),

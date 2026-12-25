@@ -22,7 +22,7 @@ struct HttpRequest {
 
 struct HttpReply {
     int status = 0; // 0: the server is not running
-    std::string body, set_cookie;
+    std::string body, set_cookie, raw; // raw: written past the server
     std::map<std::string, std::string> headers;
 };
 
@@ -39,9 +39,13 @@ struct EspBoard {
     virtual void fault(const std::string& what) = 0;
 
     std::map<std::string, std::vector<uint8_t>> nvs; // survives a reboot
+    std::vector<uint8_t> number;                     // the sector of tools/radio_number.py; empty: never written
     std::vector<uint8_t> card;                       // WORDS.DIC on the microSD card, empty without a card
     unsigned card_reads = 0;
     std::map<std::string, std::vector<uint8_t>> card_files; // what the radio writes to it
+    bool flash_place = false;                        // the partition for the talk works; off in the older scenarios
+    bool card_refuses = false;                       // full or write-protected: it can only be read
+    std::map<std::string, std::vector<uint8_t>> flash_files;
 
     // Sensors and controls.
     int loop_mv = 1440, latch_mv = 1220, battery_pin_mv = 0;
@@ -52,15 +56,13 @@ struct EspBoard {
     bool ok = false, pair = false;
 
     // What a person would see and hear.
-    std::string line[4];
-    std::deque<std::string> log;
-    uint8_t line_color[4]{};        // display::Color, for a picture of the screen
-    std::deque<uint8_t> log_color;
-    unsigned logged = 0; // lines written since the program started
-    bool light = false, qr = false;
+    std::string shown; // every text of the last frame, as it is drawn
+    std::vector<uint16_t> picture; // its pixels, if somebody has made room for them
+    unsigned frames = 0;
+    bool light = false;
     uint16_t tone = 0;
     bool vibro = false;
-    unsigned beeps = 0, buzzes = 0, redraws = 0, light_offs = 0;
+    unsigned beeps = 0, buzzes = 0, light_offs = 0;
     std::string console;
     bool ap = false, espnow = false;
     std::string ssid, pass;

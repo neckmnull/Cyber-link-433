@@ -2,17 +2,15 @@
 
 ![ESP-IDF 5.4.1](https://img.shields.io/badge/ESP--IDF-5.4.1-E7352C)
 ![ESP32-C6](https://img.shields.io/badge/target-ESP32--C6-0A7BBB)
-![ESP32-C3 legacy](https://img.shields.io/badge/legacy-ESP32--C3-8A8A8A)
 ![Windows · Linux · macOS](https://img.shields.io/badge/host-Windows%20·%20Linux%20·%20macOS-4C4C4C)
 
 Путь от чистого компьютера до сообщения в консоли второй платы: установка ESP-IDF,
-сборка безопасной прошивки и прошивки чата, прошивка плат, проверки без железа.
+сборка, прошивка плат, проверки без железа.
 
 > [!NOTE]
-> Проверено 27.10.2026 на Windows 10 Pro: ESP-IDF 5.4.1, Python 3.9.10, сборки чата
-> для узлов 1 и 2. CI на GitHub (Ubuntu 22.04, образ `espressif/idf:v5.4.1`) собирает
-> ESP32-C3 в трёх профилях и ESP32-C6 с выключенным транспортом. Установка на Linux
-> и macOS описана по документации Espressif и здесь не проверялась.
+> Проверено на Windows 10 Pro с ESP-IDF 5.4.1 и Python 3.9.10. CI на GitHub собирает прошивку в Ubuntu 22.04,
+> образ `espressif/idf:v5.4.1`. Установка на Linux и macOS описана по документации Espressif и здесь не
+> проверялась.
 
 ## Содержание
 
@@ -33,49 +31,33 @@
 ESP-IDF 5.4.1 уже стоит и активирован. Из корня репозитория:
 
 ```sh
-idf.py -B build/c6 -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
-idf.py -B build/c6 -p COM3 flash monitor
+idf.py -B build/dev build
+idf.py -B build/dev -p COM3 flash monitor
 ```
 
-В мониторе появится `C6_READY` — плата работает, UART к радио не трогается. Чат
-собирается отдельно, см. [Прошивка чата для двух узлов](#прошивка-чата-для-двух-узлов).
+В мониторе появится `CHAT_READY`, на экране рация попросит создать PIN.
 
 ## Как устроена сборка
 
-Три параметра `idf.py` определяют, что получится:
+Прошивка одна, у неё два варианта:
 
-- `-DIDF_TARGET` — микроконтроллер: `esp32c6` (основной) или `esp32c3` (старый путь с E32);
-- `-DSTEALTHMESH_PROFILE` — профиль: `dev`, `staging` или `release`;
-- `-B` — каталог сборки. В нём лежит свой `sdkconfig`, поэтому узлы и профили
-  собираются рядом и не мешают друг другу. Параметры `-D` запоминаются в каталоге,
-  дальше достаточно `-B`.
+| `-DSTEALTHMESH_PROFILE` | Датчик вскрытия | Оптимизация | Для чего |
+|---|---|---|---|
+| `dev` (по умолчанию) | только сообщает | отладочная | стол, рация без корпуса |
+| `release` | стирает ключи | по размеру | собранная рация с датчиком |
+
+`release` — имя варианта, а не признак готовности к эксплуатации. Ключ `-B` задаёт каталог сборки; там же лежит
+свой `sdkconfig`, поэтому варианты собираются рядом. `-DSTEALTHMESH_ENCRYPT_STORAGE=ON` включает шифрование
+хранилища ключей: **первый запуск такой прошивки необратимо меняет чип**.
 
 ```mermaid
 flowchart LR
     src["firmware/src<br/>firmware/config"] --> build
-    defaults["sdkconfig.c6.defaults<br/>config/sdkconfig.dev"] --> cfg
-    menu["menuconfig<br/>или заготовка"] --> cfg
-    cfg["build/node1/sdkconfig"] --> build["idf.py build<br/>CMake + Ninja"]
+    defaults["sdkconfig.defaults<br/>config/sdkconfig.dev"] --> cfg["build/dev/sdkconfig"] --> build["idf.py build<br/>CMake + Ninja"]
     build --> bins["bootloader.bin<br/>partition-table.bin<br/>stealthmesh.bin"]
     bins --> flash["idf.py flash<br/>esptool"]
     flash --> board(["ESP32-C6"])
 ```
-
-| Сборка | Каталог | Цель | Настройки | При старте |
-|---|---|---|---|---|
-| C6, безопасная | `build/c6` | `esp32c6` | по умолчанию | `C6_READY` |
-| C6, чат, узел 1 | `build/node1` | `esp32c6` | транспорт включён, Node ID 1 | `CHAT_READY` |
-| C6, чат, узел 2 | `build/node2` | `esp32c6` | транспорт включён, Node ID 2 | `CHAT_READY` |
-| C3, профили | `build/dev`, `build/staging`, `build/release` | `esp32c3` | по умолчанию | `BASELINE_READY` |
-| C3, legacy E32 | `build/legacy` | `esp32c3` | локальный `secrets.h` | только лаборатория |
-
-| Профиль | Оптимизация | Уровень логов | Legacy-режим C3 |
-|---|---|---|---|
-| `dev` | отладочная | debug | можно включить |
-| `staging` | по размеру | info | можно включить |
-| `release` | по размеру | warn | ошибка компиляции |
-
-`release` — имя профиля сборки, а не признак готовности к эксплуатации.
 
 ## Что понадобится
 
@@ -97,10 +79,9 @@ flowchart LR
 |---|---|---|
 | ESP-IDF | ровно 5.4.1 | сборка и прошивка; с другой версией CMake остановится |
 | Python | 3.9 и новее, лучше 3.11 | ESP-IDF и тесты |
-| Git | любая | исходники и загрузка компонента u8g2 |
-| g++ или clang++ | с C++17 | тесты на компьютере, для прошивки не нужен |
+| Git | любая | исходники |
+| g++ или clang++ | с C++20 | тесты на компьютере, для прошивки не нужен |
 | Место на диске | около 5 ГБ | ESP-IDF 1,5 ГБ и инструменты 3,3 ГБ |
-| Интернет | при первой сборке | менеджер компонентов скачивает u8g2 |
 
 ## Установка ESP-IDF 5.4.1
 
@@ -112,15 +93,12 @@ flowchart LR
 2. Скачайте [esp-idf-v5.4.1.zip](https://github.com/espressif/esp-idf/releases/download/v5.4.1/esp-idf-v5.4.1.zip)
    (1,2 ГБ) и распакуйте в `C:\esp`, чтобы получилось `C:\esp\esp-idf-v5.4.1`.
    В пути только латиница и нет пробелов.
-3. Откройте **PowerShell** (не Git Bash) и установите инструменты для обеих целей:
+3. Откройте **PowerShell** (не Git Bash) и установите инструменты:
 
    ```powershell
    $env:IDF_TOOLS_PATH = 'C:\esp\.espressif'
-   C:\esp\esp-idf-v5.4.1\install.ps1 'esp32c6,esp32c3'
+   C:\esp\esp-idf-v5.4.1\install.ps1 'esp32c6'
    ```
-
-   Кавычки нужны: без них PowerShell передаст скрипту массив, и ESP-IDF поставит
-   инструменты для всех чипов.
 
 4. В каждом новом окне PowerShell активируйте окружение:
 
@@ -137,7 +115,7 @@ flowchart LR
 > Если имя пользователя Windows написано кириллицей (`C:\Users\Иван`), шаги 3 и 4
 > выполняйте через скрипт из раздела
 > [Windows с кириллицей в имени пользователя](#windows-с-кириллицей-в-имени-пользователя).
-> Без него ccache и менеджер компонентов падают.
+> Без него падает ccache.
 
 > [!TIP]
 > Если PowerShell отказывается запускать `.ps1`, откройте окно командой
@@ -157,7 +135,7 @@ sudo apt-get install -y git wget flex bison gperf python3 python3-pip python3-ve
 mkdir -p ~/esp && cd ~/esp
 git clone -b v5.4.1 --recursive --depth 1 --shallow-submodules \
   https://github.com/espressif/esp-idf.git esp-idf-v5.4.1
-./esp-idf-v5.4.1/install.sh esp32c6,esp32c3
+./esp-idf-v5.4.1/install.sh esp32c6
 ```
 
 Активация в каждом новом терминале:
@@ -179,7 +157,7 @@ brew install cmake ninja dfu-util ccache python3
 mkdir -p ~/esp && cd ~/esp
 git clone -b v5.4.1 --recursive --depth 1 --shallow-submodules \
   https://github.com/espressif/esp-idf.git esp-idf-v5.4.1
-./esp-idf-v5.4.1/install.sh esp32c6,esp32c3
+./esp-idf-v5.4.1/install.sh esp32c6
 . ~/esp/esp-idf-v5.4.1/export.sh
 ```
 
@@ -192,7 +170,7 @@ git clone -b v5.4.1 --recursive --depth 1 --shallow-submodules \
 
 ```bash
 docker run --rm -v "$PWD":/project -w /project espressif/idf:v5.4.1 \
-  idf.py -B build/c6 -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
+  idf.py -B build/dev build
 ```
 
 В PowerShell вместо `"$PWD":/project` пишите `"${PWD}:/project"`. Docker на Windows
@@ -204,13 +182,9 @@ docker run --rm -v "$PWD":/project -w /project espressif/idf:v5.4.1 \
 ## Исходники
 
 ```sh
-git clone https://github.com/neckmnull/StealthMesh.git
-cd StealthMesh
-git switch feat/c6-minimal-chat
+git clone https://github.com/neckmnull/Cyber-link-433.git
+cd Cyber-link-433
 ```
-
-Репозиторий закрытый, нужен доступ на GitHub. Чат пока живёт в ветке
-`feat/c6-minimal-chat`; после слияния в `main` переключаться не придётся.
 
 На Windows с кириллицей в имени пользователя клонируйте в `C:\esp\work`, а не на
 рабочий стол.
@@ -219,81 +193,43 @@ git switch feat/c6-minimal-chat
 
 Все команды — из корня репозитория в окне с активированным ESP-IDF.
 
-### Безопасная прошивка ESP32-C6
-
-```sh
-idf.py -B build/c6 -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
-```
-
-При старте плата печатает:
-
-```text
-StealthMesh ESP-IDF | profile=dev | hardware=ESP32-C6-LCD-1.47
-C6_READY: STM32 transport disabled pending verified pinout and contract
-```
-
-Транспорт выключен, UART к радиоплате не настраивается. Такую сборку можно шить в
-любую C6, чтобы проверить плату, кабель и порт.
-
-### Прошивка чата для двух узлов
-
-**1. Проще всего одним скриптом** (Windows): он собирает обе рации, STM32 и переходник и кладёт
+**1. Проще всего одним скриптом** (Windows): он собирает рацию, STM32 и переходник и кладёт
 файлы в `dist/firmware`, а словари для карты microSD в `dist/sd` (отдельно: `python tools/make_word_book.py`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build_and_flash_device.ps1 -Action build-all
 ```
 
-**2. Вручную:** возьмите готовые настройки узла. Распиновка GPIO18/19 в них уже подтверждена.
+**2. Вручную:**
 
 ```sh
-mkdir -p build/node1 build/node2
-cp config/sdkconfig.c6_node1 build/node1/sdkconfig
-cp config/sdkconfig.c6_node2 build/node2/sdkconfig
+idf.py -B build/dev build
+idf.py -B build/release -DSTEALTHMESH_PROFILE=release build
 ```
 
-**3. Соберите оба узла.**
+Прошивка у всех раций одна: кто в паре первый, а кто второй, они решают сами по своим ключам. Различаются они номером,
+который записывает рядом с прошивкой `build_and_flash_device.ps1 -Action flash`. `idf.py flash` номера не даёт: такая рация
+возьмёт имя из четырёх случайных знаков, например `K7F3`, и случайный адрес. Чтобы дать номер вручную:
 
 ```sh
-idf.py -B build/node1 -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
-idf.py -B build/node2 -DIDF_TARGET=esp32c6 -DSTEALTHMESH_PROFILE=dev build
-```
-
-**4. Убедитесь, что номера узлов разные.** Должно быть `NODE_ID=1` в `build/node1` и
-`NODE_ID=2` в `build/node2`:
-
-```sh
-git grep --no-index NODE_ID build/node1/sdkconfig build/node2/sdkconfig
+python tools/radio_number.py COM3 number.bin
+python -m esptool --chip esp32c6 -p COM3 write_flash 0xf000 number.bin
 ```
 
 Как соединить платы и проверить переписку — в
 [C6_CHAT_QUICKSTART_RU.md](C6_CHAT_QUICKSTART_RU.md).
 
-### ESP32-C3 (legacy)
-
-Старый путь с модулем E32 заморожен и собирается только для проверки, что он не
-сломан:
-
-```sh
-idf.py -B build/dev -DSTEALTHMESH_PROFILE=dev build
-idf.py -B build/staging -DSTEALTHMESH_PROFILE=staging build
-idf.py -B build/release -DSTEALTHMESH_PROFILE=release build
-```
-
-Включение небезопасного legacy-режима через `secrets.h` описано в
-[PHASE0_BASELINE.md](PHASE0_BASELINE.md#unsafe-laboratory-opt-in).
-
 ### Результат сборки
 
 | Файл | Адрес во флеше | Что это |
 |---|---|---|
-| `build/node1/bootloader/bootloader.bin` | `0x0` | загрузчик |
-| `build/node1/partition_table/partition-table.bin` | `0x8000` | таблица разделов |
-| `build/node1/stealthmesh.bin` | `0x10000` | приложение, около 1,25 МБ для чата |
-| `build/node1/flash_args` | — | готовые параметры для esptool |
+| `build/dev/bootloader/bootloader.bin` | `0x0` | загрузчик |
+| `build/dev/partition_table/partition-table.bin` | `0x8000` | таблица разделов |
+| `number.bin` | `0xf000` | номер рации, у каждой свой; пишет `tools/radio_number.py` |
+| `build/dev/stealthmesh.bin` | `0x10000` | программа рации, около 1,7 МБ |
+| `build/dev/flash_args` | — | готовые параметры для esptool |
 
-Полная пересборка: `idf.py -B build/node1 fullclean`. Команда удаляет и `sdkconfig`
-из каталога, поэтому шаг 2 придётся повторить.
+Полная пересборка: `idf.py -B build/dev fullclean`. 
 
 ## Прошивка и монитор
 
@@ -312,7 +248,7 @@ idf.py -B build/release -DSTEALTHMESH_PROFILE=release build
 ### Прошить и открыть монитор
 
 ```sh
-idf.py -B build/node1 -p COM3 flash monitor
+idf.py -B build/dev -p COM3 flash monitor
 ```
 
 | Клавиши | Действие в мониторе |
@@ -347,7 +283,6 @@ python -m serial.tools.miniterm COM3 115200
 
 ```sh
 python -m unittest discover -s tests -v
-python tools/test_build_config.py
 python tools/test_protocol.py
 python tools/test_two_radios.py
 python tools/test_regressions.py
@@ -358,9 +293,8 @@ git diff --check
 
 | Команда | Что проверяет | Успех |
 |---|---|---|
-| `unittest` | манифесты, guard'ы, распиновку, веб-страницу рации (нужен Node.js), скрипты прошивки, сверку документов с кодом | `OK` |
-| `test_build_config.py` | что `build_config.h` пропускает и отклоняет нужные конфигурации | `PASS` по каждому случаю |
-| `test_protocol.py` | шифрование, сопряжение, PIN, датчик, кадры, дальность, сжатие и словарь, случайные входы | десять программ, все строки `PASS` |
+| `unittest` | настройки сборки, выводы платы, веб-страницу рации (нужен Node.js), скрипты прошивки, сверку документов с кодом | `OK` |
+| `test_protocol.py` | шифрование, сопряжение, PIN, датчик, кадры, дальность, сжатие и словарь, группа, mesh, случайные входы | 12 программ, все строки `PASS` |
 | `test_two_radios.py` | две полные рации: `chat_app.cpp`, `device_web.cpp` и прошивка радиоплаты вместе, около минуты | `Two complete radios: PASS` |
 | `test_regressions.py` | возвращает каждую ошибку из [реестра](BUGS_RU.md), тест должен упасть; 10–15 минут | `… bugs are noticed when they come back` |
 | `test_on_board.py` | быстрый старт целиком на [модели платы](../simulator/README_RU.md): питание, провода, ручка и два телефона; около минуты | `Quick start on the calculated boards: PASS` |
@@ -383,16 +317,13 @@ Workflow [`.github/workflows/firmware.yml`](../.github/workflows/firmware.yml)
 ```mermaid
 flowchart LR
     push(["push / PR"]) --> host["host-tests<br/>тесты и проверка секретов"]
-    push --> c3["firmware<br/>C3: dev · staging · release"]
-    push --> c6["c6-build<br/>C6 с выключенным транспортом"]
-    push --> chat["c6-chat-build<br/>рации 1 и 2: dev · release"]
-    push --> legacy["legacy-build<br/>legacy-режим и отказ release"]
+    push --> fw["firmware<br/>dev · release"]
 ```
 
 Прошивку STM32 CI не собирает: нужен код EBYTE, публиковать его нельзя. Статус последних запусков:
 
 ```sh
-gh run list --branch feat/c6-minimal-chat --limit 5
+gh run list --limit 5
 ```
 
 ## Windows с кириллицей в имени пользователя
@@ -400,7 +331,6 @@ gh run list --branch feat/c6-minimal-chat --limit 5
 | Симптом | Причина |
 |---|---|
 | ccache падает: `Cannot convert character sequence: Illegal byte sequence` | кириллица в `USERPROFILE` |
-| менеджер компонентов не скачивает u8g2, ошибка git с путём `Espressif\ComponentManager\Cache` | кэш компонентов лежит в профиле пользователя |
 | `export.ps1` пишет, что не найден пакет `ruamel.yaml` | Python 3.9 и новые версии ruamel.yaml |
 | `MSys/Mingw is not supported` | запуск из Git Bash |
 
@@ -426,7 +356,7 @@ New-Item -ItemType Directory -Force -Path $env:HOME, $env:LOCALAPPDATA, $env:APP
 if (Test-Path "$env:IDF_TOOLS_PATH\python_env") {
     . "$esp\esp-idf-v5.4.1\export.ps1"
 } else {
-    Write-Host "ESP-IDF tools are not installed yet: run $esp\esp-idf-v5.4.1\install.ps1 'esp32c6,esp32c3'"
+    Write-Host "ESP-IDF tools are not installed yet: run $esp\esp-idf-v5.4.1\install.ps1 'esp32c6'"
 }
 ```
 
@@ -434,7 +364,7 @@ if (Test-Path "$env:IDF_TOOLS_PATH\python_env") {
 
 ```powershell
 . C:\esp\idf-env.ps1
-C:\esp\esp-idf-v5.4.1\install.ps1 'esp32c6,esp32c3'
+C:\esp\esp-idf-v5.4.1\install.ps1 'esp32c6'
 . C:\esp\idf-env.ps1
 ```
 
@@ -442,8 +372,8 @@ C:\esp\esp-idf-v5.4.1\install.ps1 'esp32c6,esp32c3'
 
 ```powershell
 . C:\esp\idf-env.ps1
-cd C:\esp\work\StealthMesh
-idf.py -B build/node1 -p COM3 flash monitor
+cd C:\esp\work\Cyber-link-433
+idf.py -B build/dev -p COM3 flash monitor
 ```
 
 Точка с пробелом в начале обязательна: без неё переменные не попадут в окно.
@@ -456,30 +386,13 @@ idf.py -B build/node1 -p COM3 flash monitor
 & "$env:IDF_TOOLS_PATH\python_env\idf5.4_py3.9_env\Scripts\python.exe" -m pip install "ruamel.yaml==0.17.21" "ruamel.yaml.clib==0.2.8"
 ```
 
-## Сборка без GitHub
-
-Если прошивка уже собиралась на этом компьютере, u8g2 лежит в кэше компонентов. Имя папки
-`b_git_…` посмотрите в `C:\esp\component-cache`. Переменные действуют только в текущем окне:
-
-```powershell
-$env:GIT_CONFIG_COUNT = '1'
-$env:GIT_CONFIG_KEY_0 = 'url.file:///C:/esp/component-cache/b_git_56357cd8.insteadOf'
-$env:GIT_CONFIG_VALUE_0 = 'https://github.com/olikraus/u8g2.git'
-```
-
 ## Частые ошибки
 
 | Сообщение | Причина | Что сделать |
 |---|---|---|
-| `This baseline requires ESP-IDF v5.4.1` | активирована другая версия ESP-IDF | активировать 5.4.1, проверить `idf.py --version` |
-| `Supported targets are esp32c3 and esp32c6` | другой `-DIDF_TARGET` | собирать только для этих двух |
-| `Invalid STEALTHMESH_PROFILE` | опечатка в профиле | `dev`, `staging` или `release` |
-| ESP-IDF пишет, что target не совпадает с каталогом сборки | в одном каталоге собирали разные цели | отдельный `-B` для каждой цели или `fullclean` |
-| `C6 STM32 transport requires verified board pinout` | транспорт включён, распиновка не подтверждена | [шаг 1](#прошивка-чата-для-двух-узлов) |
-| `Unsafe legacy radio and HTTP service are forbidden in release profile` | legacy-режим в `release` | собирать legacy только в `dev` или `staging` |
-| `Legacy mode requires a local development master secret` | legacy-режим без `secrets.h` | [PHASE0_BASELINE.md](PHASE0_BASELINE.md#unsafe-laboratory-opt-in) |
+| `This project requires ESP-IDF v5.4.1` | активирована другая версия ESP-IDF | активировать 5.4.1, проверить `idf.py --version` |
+| `The radio is built for esp32c6 only` | другой `-DIDF_TARGET` | убрать этот ключ |
+| `Invalid STEALTHMESH_PROFILE` | опечатка в профиле | `dev` или `release` |
 | `Could not open COM3` | порт занят другим монитором или номер неверный | закрыть другие мониторы, проверить номер порта |
 | `Failed to connect to ESP32-C6` | плата не в режиме загрузки или кабель без данных | BOOT + RESET, другой кабель |
-| Нет `CHAT_READY` после прошивки | прошита сборка без транспорта | проверить `build/node1/sdkconfig`, пересобрать |
-| `unable to access 'https://github.com/olikraus/u8g2.git/'` | ESP-IDF при каждой настройке опрашивает GitHub, связь оборвалась | [сборка из кэша](#сборка-без-github) |
-| Ошибки ccache, u8g2 или `ruamel.yaml` на Windows | кириллица в профиле или Python 3.9 | [Windows с кириллицей](#windows-с-кириллицей-в-имени-пользователя) |
+| Ошибки ccache или `ruamel.yaml` на Windows | кириллица в профиле или Python 3.9 | [Windows с кириллицей](#windows-с-кириллицей-в-имени-пользователя) |

@@ -19,6 +19,9 @@ sdkconfig.old
 *.elf
 *.map
 
+# Which radio has which number
+radio_numbers.csv
+
 # Python and local tools
 __pycache__/
 *.py[cod]

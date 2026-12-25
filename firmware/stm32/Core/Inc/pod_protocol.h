@@ -33,6 +33,9 @@ extern "C" {
 #define POD_ENV_SOUND 0xE8U
 #define POD_ENV_RELAY 0xE9U  // 1: send on the packets of others, 0: do not
 #define POD_ENV_TAKEN 0xEAU  // the ESP32 could read the packet with this CRC
+#define POD_ENV_GROUP 0xEDU    // for several radios at once, see group.h
+#define POD_ENV_REAR 0xEEU     // battery, texts on their way, new texts: for the screen on the back, 255 = unknown
+#define POD_ENV_HAIL 0xEFU     // for the radio with the number in its first two bytes, see people.h
 #define POD_ENV_ADDRESS 0xEBU  // of our radio in the mesh, drawn by the ESP32, and how many pods its packets may pass
 #define POD_AIR_GOT 0xECU    // only between pods: "I have the frame with this CRC"
 
@@ -46,6 +49,9 @@ extern "C" {
 #define POD_FLAG_SOUND 0x40U   // the pod has a buzzer
 #define POD_FLAG_MESH 0x80U    // the last bytes of the name carry the state of the mesh
 
+#define POD_KNOWS_GROUPS 1U    // frames with POD_ENV_GROUP go to everybody
+#define POD_KNOWS_REAR 2U      // shows on its screen what POD_ENV_REAR tells
+#define POD_KNOWS_HAILS 4U     // sends POD_ENV_HAIL to the number in it
 #define POD_CAPS_PAYLOAD_SIZE 29U
 #define POD_CONFIG_PAYLOAD_SIZE 7U
 #define POD_SOUND_PAYLOAD_SIZE 5U  // kind, tone in Hz, length in ms
@@ -83,7 +89,8 @@ typedef enum {
     POD_ACTION_LOCAL_SOUND = 4,
     POD_ACTION_LOCAL_RELAY = 5,
     POD_ACTION_LOCAL_TAKEN = 6,
-    POD_ACTION_LOCAL_ADDRESS = 7
+    POD_ACTION_LOCAL_ADDRESS = 7,
+    POD_ACTION_LOCAL_REAR = 8
 } pod_action_t;
 
 typedef struct {
@@ -100,6 +107,7 @@ typedef struct {
     uint16_t taken_crc;
     uint16_t address;
     uint8_t limit;
+    uint8_t rear[3];
 } pod_event_t;
 
 static inline uint16_t pod_crc16_ccitt(const uint8_t* data, size_t size) {
@@ -153,6 +161,7 @@ static inline bool pod_air_valid(const uint8_t* p, size_t n) {
         n != POD_HEADER_SIZE + len + POD_CRC_SIZE) return false;
     if (len && p[POD_HEADER_SIZE] >= POD_ENV_GET_CAPS && p[POD_HEADER_SIZE] <= POD_ENV_CONFIG) return false;
     if (len && p[POD_HEADER_SIZE] >= POD_ENV_SOUND && p[POD_HEADER_SIZE] <= POD_AIR_GOT) return false;
+    if (len && p[POD_HEADER_SIZE] == POD_ENV_REAR) return false;
     return pod_crc16_ccitt(p + 1, n - 3) == (uint16_t)(((uint16_t)p[n - 2] << 8) | p[n - 1]);
 }
 
@@ -232,7 +241,10 @@ static inline bool pod_filter_next(pod_filter_t* f, pod_event_t* out) {
             out->action = POD_ACTION_LOCAL_ADDRESS;
             out->address = (uint16_t)(payload[1] | ((uint16_t)payload[2] << 8U));
             out->limit = payload[3];
-        } else if (type == 1U && payload_len >= 1U && (payload[0] == POD_ENV_CONFIG ||
+        } else if (type == 1U && payload_len == 4U && payload[0] == POD_ENV_REAR) {
+            out->action = POD_ACTION_LOCAL_REAR;
+            memcpy(out->rear, payload + 1U, sizeof(out->rear));
+        } else if (type == 1U && payload_len >= 1U && (payload[0] == POD_ENV_CONFIG || payload[0] == POD_ENV_REAR ||
                    (payload[0] >= POD_ENV_SOUND && payload[0] <= POD_AIR_GOT))) {
             out->action = POD_ACTION_NONE;  // a command of another version must never go on air
         } else if (type == 1U && payload_len) {
@@ -267,7 +279,8 @@ static inline uint16_t pod_encode_caps_response(uint8_t node, const pod_caps_t* 
     payload[12] = (uint8_t)caps->last_rssi;
     payload[13] = (uint8_t)caps->last_snr;
     payload[14] = caps->flags;
-    memcpy(payload + 15U, caps->name, 10U);  // the zero after it ends the name for an older ESP32 firmware
+    memcpy(payload + 15U, caps->name, 10U);
+    payload[25] = (caps->flags & POD_FLAG_MESH) ? POD_KNOWS_GROUPS | POD_KNOWS_REAR | POD_KNOWS_HAILS : 0U;  // otherwise the zero that ends the name
     payload[26] = (uint8_t)((caps->relay ? 0x80U : 0U) | ((caps->load & 7U) << 4U) | (caps->hops & 15U));
     payload[27] = (uint8_t)(caps->relayed & 0xFFU);
     payload[28] = (uint8_t)(caps->relayed >> 8U);

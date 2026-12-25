@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart' show StringCharacters;
+
 import '../../shared/models/message.dart';
 import 'field_codec.dart';
 
@@ -12,6 +14,28 @@ final _reply = RegExp(r'^@R\d+\|([^|]*)\|');
 final _geo = RegExp(r'@GEO([A-Za-z0-9_-]{14})(?![A-Za-z0-9_-])');
 
 int utf8Length(String text) => utf8.encode(text).length;
+
+/// Validates a group or member name per firmware contract:
+/// 1..16 UTF-8 bytes, no control characters, `"` or `\`.
+/// Returns null when valid, or a Russian explanation when invalid.
+String? validateGroupName(String raw) {
+  if (RegExp(r'[\x00-\x1F\x7F-\x9F"\\]').hasMatch(raw)) {
+    return 'Нельзя использовать кавычки, «\\» и служебные знаки.';
+  }
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return 'Введите имя.';
+  if (utf8Length(trimmed) > 16) {
+    return 'Не больше 16 байт (до 8 русских или 16 латинских букв).';
+  }
+  return null;
+}
+
+/// Returns null when valid, or a Russian explanation. An empty nick is allowed:
+/// nobody finds the radio then.
+String? validateNick(String nick) =>
+    RegExp(r'^[A-Za-z0-9]{0,16}$').hasMatch(nick) && !nick.contains('\n')
+    ? null
+    : 'Ник: до 16 английских букв и цифр.';
 
 String encodeGeo(GeoPoint point) {
   final bytes = ByteData(10)
@@ -85,23 +109,39 @@ WireContent parseWire(String wire) {
 List<String> splitText(String text, int limit, {String firstPrefix = ''}) {
   final firstLimit = limit - utf8Length(firstPrefix);
   if (utf8Length(text) <= firstLimit) return ['$firstPrefix$text'];
-  // Reserve enough digits even if each rune takes a packet of its own.
+  // Reserve enough digits even if each character takes a packet of its own.
   final numbering = 4 + 2 * text.length.toString().length;
   if (firstLimit < numbering + 4) throw ArgumentError('Packet too small');
   final parts = <String>[];
   var current = '';
-  for (final rune in text.runes) {
-    final char = String.fromCharCode(rune);
-    final budget = (parts.isEmpty ? firstLimit : limit) - numbering;
-    if (utf8Length(current + char) > budget) {
+
+  void appendUnit(String unit) {
+    var budget = (parts.isEmpty ? firstLimit : limit) - numbering;
+    if (utf8Length(current + unit) > budget) {
       final space = current.lastIndexOf(' ');
       final cut = space > current.length * 0.6 ? space : current.length;
-      if (current.substring(0, cut).trim().isNotEmpty) {
-        parts.add(current.substring(0, cut).trim());
-      }
+      final head = current.substring(0, cut).trim();
+      if (head.isNotEmpty) parts.add(head);
       current = current.substring(cut).trimLeft();
+      budget = (parts.isEmpty ? firstLimit : limit) - numbering;
+      if (current.isNotEmpty && utf8Length(current + unit) > budget) {
+        parts.add(current.trim());
+        current = '';
+      }
     }
-    current += char;
+    current += unit;
+  }
+
+  for (final grapheme in text.characters) {
+    final budget = (parts.isEmpty ? firstLimit : limit) - numbering;
+    if (utf8Length(grapheme) > budget) {
+      // A single grapheme larger than the packet budget cannot stay intact.
+      for (final rune in grapheme.runes) {
+        appendUnit(String.fromCharCode(rune));
+      }
+    } else {
+      appendUnit(grapheme);
+    }
   }
   if (current.trim().isNotEmpty) parts.add(current.trim());
   return [

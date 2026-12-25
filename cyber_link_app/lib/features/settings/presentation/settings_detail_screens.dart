@@ -27,6 +27,19 @@ abstract class SettingsScreenBase extends StatelessWidget {
     }
   }
 
+  Widget textScaleSlider(BuildContext context, AppSettings settings) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 20),
+    child: Slider(
+      value: settings.textScale,
+      min: 0.8,
+      max: 1.6,
+      divisions: 8,
+      label: '${settings.textScale.toStringAsFixed(1)}×',
+      onChanged: (value) =>
+          update(context, (s) => s.copyWith(textScale: value)),
+    ),
+  );
+
   @override
   Widget build(BuildContext context);
 }
@@ -40,6 +53,7 @@ class AppearanceScreen extends SettingsScreenBase {
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
         children: [
           const SectionHeader('Тема'),
           for (final mode in AppThemeMode.values)
@@ -61,22 +75,61 @@ class AppearanceScreen extends SettingsScreenBase {
               ),
             ),
           if (settings.palette == AppPalette.blackWhite) ...[
-            const SectionHeader('Акцентный цвет'),
+            const SectionHeader('Акцент чёрно-белой темы'),
             for (final accent in AppBlackWhiteAccent.values)
               RadioListTile<AppBlackWhiteAccent>(
                 value: accent,
                 groupValue: settings.blackWhiteAccent,
                 title: Text(accent.label),
+                secondary: accent.hex == null
+                    ? null
+                    : Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: Color(accent.hex!),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Theme.of(context).colorScheme.outlineVariant,
+                          ),
+                        ),
+                      ),
                 onChanged: (value) =>
                     update(context, (s) => s.copyWith(blackWhiteAccent: value)),
               ),
           ],
+          SwitchListTile(
+            title: const Text('Чистый чёрный фон (AMOLED)'),
+            value: settings.pureBlackDark,
+            onChanged: (value) => update(
+              context,
+              (current) => current.copyWith(pureBlackDark: value),
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Уменьшить движение'),
+            value: settings.reducedMotion,
+            onChanged: (value) => update(
+              context,
+              (current) => current.copyWith(reducedMotion: value),
+            ),
+          ),
           const SectionHeader('Типографика'),
-          SettingsTile(
-            icon: Icons.text_fields_rounded,
-            title: 'Шрифт приложения',
-            subtitle: settings.fontFamily.fontName,
-            onTap: () => Navigator.of(context).pushNamed('/typography'),
+          SettingsGroup(
+            rows: [
+              SettingsTile(
+                icon: Icons.text_fields_rounded,
+                title: 'Шрифт приложения',
+                subtitle: settings.fontFamily.fontName,
+                onTap: () => Navigator.of(context).pushNamed('/typography'),
+              ),
+              SettingsTile(
+                icon: Icons.wallpaper_outlined,
+                title: 'Фон чата',
+                subtitle: 'Цвет, градиент, значки или фотография',
+                onTap: () => Navigator.of(context).pushNamed('/wallpaper'),
+              ),
+            ],
           ),
           SettingsSwitch(
             title: 'Крупные значки',
@@ -87,25 +140,8 @@ class AppearanceScreen extends SettingsScreenBase {
               (current) => current.copyWith(largeTargets: value),
             ),
           ),
-          SettingsTile(
-            icon: Icons.wallpaper_outlined,
-            title: 'Фон чата',
-            subtitle: 'Цвет, узор или фотография',
-            onTap: () => Navigator.of(context).pushNamed('/wallpaper'),
-          ),
           const SectionHeader('Размер текста'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Slider(
-              value: settings.textScale,
-              min: 0.8,
-              max: 1.6,
-              divisions: 8,
-              label: '${settings.textScale.toStringAsFixed(1)}×',
-              onChanged: (value) =>
-                  update(context, (s) => s.copyWith(textScale: value)),
-            ),
-          ),
+          textScaleSlider(context, settings),
           const SectionHeader('Списки'),
           for (final density in ListDensity.values)
             RadioListTile<ListDensity>(
@@ -137,14 +173,16 @@ class _PaletteOption extends StatelessWidget {
     final theme = Theme.of(context);
     final swatches = palettePreviewColors(palette);
     return AnimatedContainer(
-      duration: Durations.short4,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Durations.short2
+          : Durations.short4,
       curve: Easing.standard,
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       decoration: BoxDecoration(
         color: selected
             ? theme.colorScheme.secondaryContainer
             : theme.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(kCornerRadius),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: selected
               ? theme.colorScheme.primary
@@ -153,7 +191,7 @@ class _PaletteOption extends StatelessWidget {
         ),
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(kCornerRadius),
+        borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(14),
@@ -170,13 +208,15 @@ class _PaletteOption extends StatelessWidget {
                   children: [
                     Text(palette.label, style: theme.textTheme.titleMedium),
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         for (final color in swatches)
                           Container(
                             width: 22,
                             height: 22,
-                            margin: const EdgeInsets.only(right: 6),
                             decoration: BoxDecoration(
                               color: color,
                               shape: BoxShape.circle,
@@ -185,11 +225,16 @@ class _PaletteOption extends StatelessWidget {
                               ),
                             ),
                           ),
-                        const SizedBox(width: 6),
                         FilledButton.tonal(
                           onPressed: onTap,
                           style: FilledButton.styleFrom(
-                            minimumSize: const Size(70, 36),
+                            backgroundColor: selected
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.secondaryContainer,
+                            foregroundColor: selected
+                                ? theme.colorScheme.onPrimary
+                                : theme.colorScheme.onSecondaryContainer,
+                            minimumSize: const Size(72, 40),
                             padding: const EdgeInsets.symmetric(horizontal: 14),
                           ),
                           child: const Text('Пример'),
@@ -227,14 +272,16 @@ class TypographyScreen extends SettingsScreenBase {
           ),
           for (final family in AppFontFamily.values)
             AnimatedContainer(
-              duration: Durations.short4,
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Durations.short2
+                  : Durations.short4,
               curve: Easing.standard,
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               decoration: BoxDecoration(
                 color: settings.fontFamily == family
                     ? theme.colorScheme.secondaryContainer
                     : theme.colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(kCornerRadius),
+                borderRadius: BorderRadius.circular(22),
                 border: Border.all(
                   color: settings.fontFamily == family
                       ? theme.colorScheme.primary
@@ -243,7 +290,7 @@ class TypographyScreen extends SettingsScreenBase {
                 ),
               ),
               child: InkWell(
-                borderRadius: BorderRadius.circular(kCornerRadius),
+                borderRadius: BorderRadius.circular(22),
                 onTap: () => update(
                   context,
                   (value) => value.copyWith(fontFamily: family),
@@ -263,14 +310,22 @@ class TypographyScreen extends SettingsScreenBase {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: Text(
-                              family.label,
-                              style: theme.textTheme.titleMedium,
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 2,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  family.label,
+                                  style: theme.textTheme.titleMedium,
+                                ),
+                                Text(
+                                  family.fontName,
+                                  style: theme.textTheme.labelMedium,
+                                ),
+                              ],
                             ),
-                          ),
-                          Text(
-                            family.fontName,
-                            style: theme.textTheme.labelMedium,
                           ),
                         ],
                       ),
@@ -310,18 +365,7 @@ class AccessibilityScreen extends SettingsScreenBase {
             ),
           ),
           const SectionHeader('Масштаб текста'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Slider(
-              value: settings.textScale,
-              min: 0.8,
-              max: 1.6,
-              divisions: 8,
-              label: '${settings.textScale.toStringAsFixed(1)}×',
-              onChanged: (v) =>
-                  update(context, (s) => s.copyWith(textScale: v)),
-            ),
-          ),
+          textScaleSlider(context, settings),
           SettingsSwitch(
             title: 'Высокий контраст',
             subtitle: 'Усиливает границы и текст',

@@ -16,9 +16,17 @@
 #include "tim.h"
 #include "u8g2_hal.h"
 #include "pod_oled.h"
+#include "pod_rear.h"
 #include "usb_device.h"
 
 #define UART_BAUD 115200
+
+// EBYTE's usb_printf() reads through a null pointer until a computer has set the port up.
+extern USBD_HandleTypeDef hUsbDeviceFS;
+#define LOG(...)                                                                                       \
+    do {                                                                                               \
+        if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED && hUsbDeviceFS.pClassData) usb_printf(__VA_ARGS__); \
+    } while (0)
 
 UART_HandleTypeDef huart1;
 static u8g2_t screen;
@@ -119,34 +127,14 @@ static bool put_on_air(const uint8_t* air, uint8_t size, uint8_t quiet) {
     const uint32_t airtime = pod_airtime_ms(size, radio_current_sf());
     pod_mesh_spend(&mesh, airtime);
     pod_mesh_noise(&mesh, airtime, HAL_GetTick());
-    usb_printf("tx %u bytes hops %u %d dBm\r\n", (unsigned)size, (unsigned)pod_air_hops(air), (int)radio_last_power_dbm());
+    LOG("tx %u bytes hops %u %d dBm\r\n", (unsigned)size, (unsigned)pod_air_hops(air), (int)radio_last_power_dbm());
     return true;
 }
 
+static pod_rear_t rear = {false, POD_REAR_UNKNOWN, POD_REAR_UNKNOWN, POD_REAR_UNKNOWN, 0U};
+
 static void draw_screen(void) {
-    if (!screen_ok) return;
-    char line[28];
-    u8g2_ClearBuffer(&screen);
-    u8g2_SetFont(&screen, u8g2_font_profont12_mf);
-    u8g2_DrawStr(&screen, 0, 11, "Cyber-Link POD E22");
-    if (!radio_ok) {
-        u8g2_DrawStr(&screen, 0, 27, "RADIO ERROR:");
-        u8g2_DrawStr(&screen, 0, 39, "no SPI or TCXO");
-    } else {
-        const uint32_t freq = radio_current_freq_hz();
-        snprintf(line, sizeof(line), "%lu.%03lu SF%u %ddBm", freq / 1000000UL, (freq / 1000UL) % 1000UL,
-                 (unsigned)radio_current_sf(), (int)radio_last_power_dbm());
-        u8g2_DrawStr(&screen, 0, 24, line);
-        snprintf(line, sizeof(line), "TX %lu RX %lu %s %u", (unsigned long)sent_packets,
-                 (unsigned long)received_packets, mesh.on ? "FWD" : "fwd off", (unsigned)mesh.relayed);
-        u8g2_DrawStr(&screen, 0, 37, line);
-        snprintf(line, sizeof(line), "DROP %lu OVF %lu", (unsigned long)uart_filter.bad_frames,
-                 (unsigned long)(uart_overflows + radio_rx_drops()));
-        u8g2_DrawStr(&screen, 0, 50, line);
-        snprintf(line, sizeof(line), "RSSI %d SNR %d", (int)last_rssi, (int)last_snr);
-        u8g2_DrawStr(&screen, 0, 63, line);
-    }
-    u8g2_SendBuffer(&screen);
+    if (screen_ok) pod_rear_draw(&screen, &rear, radio_ok, received_packets != 0U, last_rssi, mesh.relayed);
 }
 
 // Resets the chip if the main loop stops for 4 s, for example in EBYTE's endless wait for BUSY.
@@ -165,6 +153,8 @@ int main(void) {
     watchdog_start();
     SystemClock_Config();
     MX_GPIO_Init();
+    HAL_NVIC_DisableIRQ(EXTI3_IRQn);  // it talks over SPI, and radio.c turns it on
+    HAL_NVIC_SetPriority(SysTick_IRQn, 1, 0);  // the time must go on inside it, or a wait there never ends
     MX_SPI1_Init();
     MX_USB_DEVICE_Init();
     MX_TIM2_Init();
@@ -217,13 +207,13 @@ int main(void) {
                 while (pod_next_idle(&uart_filter, &ev, !ready)) {
                     if (ev.action == POD_ACTION_LOCAL_GET_CAPS) {
                         send_caps_response(ev.node, 0);
-                        usb_printf("pod caps sent\r\n");
+                        LOG("pod caps sent\r\n");
                         redraw = true;
                     } else if (ev.action == POD_ACTION_LOCAL_CONFIG) {
                         const bool ok = radio_reconfigure(ev.cfg_freq_hz, ev.cfg_power_dbm, ev.cfg_sf);
                         pod_mesh_power(&mesh, (uint8_t)(radio_current_power_dbm() - RADIO_POWER_MIN_DBM));
                         send_caps_response(ev.node, 0);
-                        usb_printf("pod cfg %s f=%lu p=%d\r\n", ok ? "ok" : "reject",
+                        LOG("pod cfg %s f=%lu p=%d\r\n", ok ? "ok" : "reject",
                                    (unsigned long)ev.cfg_freq_hz, (int)ev.cfg_power_dbm);
                         redraw = true;
                     } else if (ev.action == POD_ACTION_LOCAL_SOUND) {
@@ -237,6 +227,9 @@ int main(void) {
                     } else if (ev.action == POD_ACTION_LOCAL_ADDRESS) {
                         pod_mesh_rename(&mesh, ev.address);
                         pod_mesh_set_limit(&mesh, ev.limit);
+                    } else if (ev.action == POD_ACTION_LOCAL_REAR) {
+                        rear = (pod_rear_t){true, ev.rear[0], ev.rear[1], ev.rear[2], HAL_GetTick()};
+                        redraw = true;
                     } else if (ev.action == POD_ACTION_RF_TX) {
                         pending = ev;
                         has_pending_tx = true;
@@ -287,11 +280,12 @@ int main(void) {
                 HAL_UART_Transmit(&huart1, frame, size, 200);
             }
             gpio_led_rx_off();
-            usb_printf("rx %u bytes rssi %d snr %d\r\n", incoming_length, (int)last_rssi, (int)last_snr);
+            LOG("rx %u bytes rssi %d snr %d\r\n", incoming_length, (int)last_rssi, (int)last_snr);
             received_packets++;
             redraw = true;
         }
 
+        if (pod_rear_forget(&rear, HAL_GetTick())) redraw = true;
         if (redraw && HAL_GetTick() - last_draw >= 200U) {
             draw_screen();
             last_draw = HAL_GetTick();

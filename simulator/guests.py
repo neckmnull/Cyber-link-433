@@ -159,7 +159,7 @@ def follow_wifi(port):
             except OSError:
                 here = ""  # the address is not ready yet
             name = re.search(rb"^\s+SSID\s+: (.+?)\r?$", shown_by("netsh", "wlan", "show", "interfaces"), re.M) if server else None
-            net = "раздаёт этот ноутбук" if now == "192.168.137.1" else name[1].decode("oem", "replace") if name else ""
+            net = "раздаёт этот ноутбук" if now == "192.168.137.1" else name[1].decode("oem" if os.name == "nt" else "utf-8", "replace") if name else ""
             tell(port, near=f"http://{now}:{door}/?k={key}" if server else "", net=net)
             print(f"Ссылка в сети Wi-Fi {net}: http://{now}:{door}/?k={key}" if server else "Сети Wi-Fi для гостей нет.", flush=True)
         time.sleep(10)

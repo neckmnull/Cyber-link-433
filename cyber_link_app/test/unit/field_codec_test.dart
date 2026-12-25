@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:cyber_link_app/core/backend/field_codec.dart';
 import 'package:cyber_link_app/core/backend/wire_codec.dart';
 import 'package:cyber_link_app/core/geo.dart';
+import 'package:cyber_link_app/features/field/presentation/field_tools.dart';
+import 'package:cyber_link_app/shared/models/message.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -79,5 +81,48 @@ void main() {
     );
     expect(gpx, contains('<name>Вода &lt;родник&gt;</name>'));
     expect(gpx, isNot(contains('<rte>')));
+  });
+
+  test('group poll votes track each member separately by name', () {
+    final pollWire = encodePoll('Куда идём?', ['Север', 'Юг'])!;
+    final poll = ChatMessage(
+      id: 'p1',
+      nodeId: 1,
+      wire: pollWire,
+      text: pollWire,
+      field: parseField(pollWire),
+      createdAt: DateTime.utc(2026),
+      status: MessageStatus.delivered,
+      incoming: false,
+      group: true,
+    );
+    final quote = String.fromCharCodes(poll.preview.runes.take(28));
+    ChatMessage vote(String id, String who, String option) => ChatMessage(
+      id: id,
+      nodeId: 2,
+      wire: '@R1|$quote|$kVotePrefix$option',
+      text: '$kVotePrefix$option',
+      quote: quote,
+      createdAt: DateTime.utc(2026),
+      status: MessageStatus.received,
+      incoming: true,
+      group: true,
+      who: who,
+    );
+
+    final votes = votesFor(poll, [
+      poll,
+      vote('v1', 'Аня', 'Север'),
+      vote('v2', 'Борис', 'Юг'),
+    ]);
+    expect(votes.byVoter, {'Аня': 'Север', 'Борис': 'Юг'});
+
+    final updated = votesFor(poll, [
+      poll,
+      vote('v1', 'Аня', 'Север'),
+      vote('v2', 'Борис', 'Юг'),
+      vote('v3', 'Аня', 'Юг'),
+    ]);
+    expect(updated.byVoter, {'Аня': 'Юг', 'Борис': 'Юг'});
   });
 }

@@ -51,7 +51,7 @@ def wait(condition, seconds, what):
         if value:
             return value
         time.sleep(0.05)
-    shown = [r["lines"] for r in state()["radios"]]
+    shown = [r["text"] for r in state()["radios"]]
     raise SystemExit(f"FAIL: {what}\n{json.dumps(shown, ensure_ascii=False, indent=1)}")
 
 
@@ -117,10 +117,10 @@ def step(text):
 
 def run():
     bench("0 speed 20")
-    wait(lambda: all(r["on"] and "POD" in r["lines"][1] for r in state()["radios"]), 30, "the boards do not start")
+    wait(lambda: all(r["on"] and r["limit"] for r in state()["radios"]), 30, "the boards do not start")
     step("обе рации включились от своих плат, радиоплаты найдены")
     bench("0 pair")
-    wait(lambda: all("E2EE" in r["lines"][2] or "Сессия E2EE активна" in r["rows"] for r in state()["radios"]), 90, "pairing")
+    wait(lambda: not state()["pairing"], 90, "pairing")
     step("сопряжение по 433 МГц с одинаковым кодом")
 
     phones = [Phone(1), Phone(2)]
@@ -151,10 +151,11 @@ def run():
     for command in ("1 card 1", "2 card 1", "1 reset", "2 pack 1"):
         bench(command)
     for n in (1, 2):
-        wait(lambda: radio(n)["on"] and "PIN" in radio(n)["lines"][3], 60, "the radio does not start again")
-        assert any("Словарь: языков 4" in row for row in radio(n)["rows"]), radio(n)["rows"]
+        wait(lambda: radio(n)["on"] and "Замок" in radio(n)["text"], 60, "the radio does not start again")
+        bench(f"{n} console /status")
+        wait(lambda: "Dictionary=4 " in radio(n)["console"], 5, "the dictionary of the card")
         bench(f"{n} console /pin 1234")
-    wait(lambda: all("E2EE" in radio(n)["lines"][2] for n in (1, 2)), 120, "the link does not come back")
+    wait(lambda: all("Чат" in radio(n)["text"] and "Поиск связи" not in radio(n)["text"] for n in (1, 2)), 120, "the link does not come back")
     a, b = Phone(1), Phone(2)
     for phone in (a, b):
         phone.post("/api/pin", pin="1234")
@@ -174,20 +175,19 @@ def run():
     step("обе рации вместе перешли на SF9 и обратно")
 
     assert b.post("/api/sos", active=1, msg="Нужна помощь")[0] == 200
-    wait(lambda: "SOS без проверки!" in radio(1)["lines"][2] or a.shows("Нужна помощь", "sos"), 60, "SOS is not heard")
+    wait(lambda: "Отправитель не проверен Нужна помощь" in radio(1)["text"] and a.shows("Нужна помощь", "sos"), 60, "SOS is not heard")
     b.post("/api/sos", active=0)
     step("SOS принят второй рацией")
 
     a.post("/api/lock")
-    wait(lambda: not any("Снова на связи" in row for row in radio(1)["rows"]), 10, "the chat stays on the screen")
+    wait(lambda: "Дальний режим" not in radio(1)["text"], 10, "the chat stays on the screen")
     assert a.state()["msgs"] == [] and a.post("/api/send", msg="x")[0] == 403
     step("блокировка убрала переписку с экрана и телефона")
-    assert any("Снова на связи" in row for row in radio(2)["rows"])
+    assert "Дальний режим" in radio(2)["text"], radio(2)["text"]
     bench("2 panic 1")
-    wait(lambda: "ZEROIZE" in radio(2)["lines"][2], 20, "PANIC")
+    wait(lambda: "Ключи стёрты" in radio(2)["text"], 20, "PANIC")
     bench("2 panic 0")
-    screen = " ".join(radio(2)["lines"] + radio(2)["rows"])
-    assert "Снова на связи" not in screen and radio(2)["light"]
+    assert "Дальний режим" not in radio(2)["text"] and radio(2)["light"]
     step("PANIC стёр ключи и переписку с экрана")
     print("Quick start on the calculated boards: PASS")
 

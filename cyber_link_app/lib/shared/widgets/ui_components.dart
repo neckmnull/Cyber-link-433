@@ -1,16 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../core/storage/app_settings.dart';
+import '../models/initials.dart';
 import '../models/message.dart';
 import 'status_tone.dart';
 
-Color _toneColor(ColorScheme colors, StatusTone tone) => switch (tone) {
-  StatusTone.neutral => colors.onSurfaceVariant,
-  StatusTone.info => colors.onSurface,
-  StatusTone.warning => colors.tertiary,
-  StatusTone.success => colors.onSurface,
-  StatusTone.danger => colors.error,
-};
+export 'avatar.dart';
 
 IconData _toneIcon(StatusTone tone) => switch (tone) {
   StatusTone.neutral => Icons.help_outline,
@@ -35,43 +30,46 @@ class StatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = _toneColor(theme.colorScheme, tone);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon ?? _toneIcon(tone), size: 18, color: color),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
-            label,
-            style: theme.textTheme.labelLarge?.copyWith(color: color),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class Avatar extends StatelessWidget {
-  const Avatar({super.key, required this.initials, this.icon});
-
-  final String initials;
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      width: 40,
-      height: 40,
-      decoration: BoxDecoration(
-        color: colors.secondaryContainer,
-        shape: BoxShape.circle,
+    final colors = theme.colorScheme;
+    final (fill, color) = switch (tone) {
+      StatusTone.neutral => (
+        colors.surfaceContainerHighest,
+        colors.onSurfaceVariant,
       ),
-      alignment: Alignment.center,
-      child: icon == null
-          ? Text(initials, style: const TextStyle(fontWeight: FontWeight.w700))
-          : Icon(icon, size: 20),
+      StatusTone.info || StatusTone.success => (
+        colors.primaryContainer,
+        colors.onPrimaryContainer,
+      ),
+      StatusTone.warning => (
+        colors.tertiaryContainer,
+        colors.onTertiaryContainer,
+      ),
+      StatusTone.danger => (colors.errorContainer, colors.onErrorContainer),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon ?? _toneIcon(tone), size: 16, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -132,7 +130,7 @@ class EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -302,33 +300,95 @@ class SettingsSwitch extends StatelessWidget {
   }
 }
 
+class SettingsGroup extends StatelessWidget {
+  const SettingsGroup({super.key, this.title, required this.rows});
+
+  final String? title;
+  final List<Widget> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final title = this.title;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 2,
+        children: [
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+              child: Text(
+                title,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          for (var index = 0; index < rows.length; index++)
+            Material(
+              color: theme.colorScheme.surfaceContainer,
+              clipBehavior: Clip.antiAlias,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(index == 0 ? 20 : 4),
+                bottom: Radius.circular(index == rows.length - 1 ? 20 : 4),
+              ),
+              child: rows[index],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class SettingsTile extends StatelessWidget {
   const SettingsTile({
     super.key,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     this.icon,
     this.leading,
     this.onTap,
     this.trailing,
+    this.enabled = true,
   }) : assert((icon == null) != (leading == null));
 
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final IconData? icon;
   final Widget? leading;
   final VoidCallback? onTap;
   final Widget? trailing;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final subtitle = this.subtitle;
     return ListTile(
-      leading: leading ?? Icon(icon),
+      minTileHeight: 60,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      leading: CircleAvatar(
+        backgroundColor: colors.secondaryContainer,
+        foregroundColor: colors.onSecondaryContainer,
+        child: IconTheme.merge(
+          data: const IconThemeData(size: 22),
+          child: leading ?? Icon(icon),
+        ),
+      ),
+      titleTextStyle: theme.textTheme.bodyLarge,
       title: Text(title),
-      subtitle: Text(subtitle),
-      trailing: trailing ?? const Icon(Icons.chevron_right),
+      subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
+        color: colors.onSurfaceVariant,
+      ),
+      subtitle: subtitle == null ? null : Text(subtitle),
+      trailing:
+          trailing ?? (onTap != null ? const Icon(Icons.chevron_right) : null),
       onTap: onTap,
-      enabled: onTap != null,
+      enabled: enabled,
     );
   }
 }
@@ -373,12 +433,7 @@ ThemeMode themeModeFor(AppThemeMode mode, Brightness platformBrightness) {
   };
 }
 
-String initialsOf(String name) {
-  final words = name.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
-  return words.isEmpty
-      ? '?'
-      : words.take(2).map((w) => String.fromCharCode(w.runes.first)).join();
-}
+String initialsOf(String name) => initialsFor(name);
 
 /// The radio has no clock: what was there before it was switched on has no time.
 String messageTime(ChatMessage message) =>

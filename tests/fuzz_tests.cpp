@@ -152,8 +152,8 @@ void handshakes(unsigned runs) {
     // Key exchange is slow, so there are fewer runs, each with many packets.
     for (unsigned run = 0; run < 1 + runs / 4000; ++run) {
         PairingSession a, b;
-        std::vector<Bytes> to_b = a.start(1, 2, PairingMedium::RadioPod, pa, fresh(), 48 + rnd(180)), to_a;
-        to_a = b.start(2, 1, PairingMedium::RadioPod, pb, fresh(), 48 + rnd(180));
+        std::vector<Bytes> to_b = a.start(PairingMedium::RadioPod, pa, fresh(), 48 + rnd(180)), to_a;
+        to_a = b.start(PairingMedium::RadioPod, pb, fresh(), 48 + rnd(180));
         std::vector<Bytes> heard;
         for (int step = 0; step < 60; ++step) {
             std::vector<Bytes> next_a, next_b;
@@ -185,8 +185,8 @@ void handshakes(unsigned runs) {
             assert(a.sas_code() == b.sas_code()); // whatever was injected, equal screens mean equal keys
         }
         ResumeSession ra, rb;
-        ra.configure(1, 2, pa, B);
-        rb.configure(2, 1, pb, A);
+        ra.configure(pa, B);
+        rb.configure(pb, A);
         ra.begin(fresh());
         const Bytes hello = ra.packet();
         for (int k = 0; k < 200; ++k) rb.on_packet(rnd(2) ? damage(hello) : noise(80), fresh());

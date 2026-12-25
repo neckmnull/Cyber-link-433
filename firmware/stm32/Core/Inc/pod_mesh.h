@@ -17,8 +17,8 @@ extern "C" {
 //   rrrr     how many times it may still be sent to everybody; who knows the way sends it on all the same
 //   llll dddd  how many times the packet may still be sent on at all, how many times it was
 //   salt     differs between two transmissions of the same bytes, so a retry travels the whole way again
-//   from to  addresses: random numbers that the ESP32 draws anew every time it is switched on; to 0: whoever
-//            can read it
+//   from to  addresses: the number of the radio, 1 to 9999. A radio or a bare pod without one draws a random address
+//            from 0x8000 on, so it never takes the number of somebody. to 0: whoever can read it
 //   next     address of the pod that sends it on, 0: everybody
 //   via      address of the pod that has sent this copy
 // LoRa itself carries the length, and only frames of type 1 go on air.
@@ -92,6 +92,8 @@ typedef struct {
     uint8_t salt;
     uint16_t sent_crc;   // the last frame of our own ESP32
     uint8_t sent_times;  // and how often it was the same
+    uint16_t cast_crc;   // the same for frames to everybody: they come between the repeats of a text for the friend
+    uint8_t cast_times;
     uint16_t heard_crc;  // the last frame of the friend
     uint8_t calls;       // pairing packets sent since the friend was heard
     uint32_t called_at;
@@ -105,7 +107,7 @@ typedef struct {
     uint8_t power_quiet;  // for the packet that was written last: dB below full power
     pod_relay_t slot[POD_MESH_SLOTS];
     uint32_t seen[POD_MESH_SEEN];
-    uint16_t seen_s[POD_MESH_SEEN];  // when, in seconds
+    uint32_t seen_ms[POD_MESH_SEEN];  // when
     uint8_t seen_at;
     pod_route_t route[POD_MESH_ROUTES];
     uint16_t route_clock;
@@ -135,7 +137,7 @@ static inline void pod_mesh_init(pod_mesh_t* m, uint32_t now, uint32_t unique) {
     memset(m, 0, sizeof(*m));
     m->on = true;
     m->limit = POD_MESH_LIMIT;
-    pod_mesh_rename(m, (uint16_t)(1U + (unique ^ (unique >> 16U)) % 65535U));
+    pod_mesh_rename(m, (uint16_t)(0x8000U | (unique ^ (unique >> 16U))));
     m->store_ms = POD_MESH_STORE_MS;
     m->store_at = now;
     m->rush_at = now;
@@ -292,10 +294,10 @@ static inline void pod_route_learn(pod_mesh_t* m, const uint8_t* air, int8_t snr
         if (!better && (copy || (uint16_t)(at - r->at) < POD_MESH_FRESH_S)) return;
     }
     if (!r) {  // the free or the longest unused one
-        r = &m->route[0];
-        for (unsigned i = 0; i < POD_MESH_ROUTES && r->to; ++i) {
+        for (unsigned i = 0; i < POD_MESH_ROUTES && !(r && !r->to); ++i) {
             pod_route_t* other = &m->route[i];
-            if (!other->to || (uint16_t)(m->route_clock - other->used) > (uint16_t)(m->route_clock - r->used)) r = other;
+            if (other->to && other->to == m->friend_) continue;  // a crowd of strangers must not hide it
+            if (!r || !other->to || (uint16_t)(m->route_clock - other->used) > (uint16_t)(m->route_clock - r->used)) r = other;
         }
     }
     r->to = to;
@@ -320,14 +322,14 @@ static inline uint32_t pod_mesh_key(const uint8_t* air, uint16_t size) {
 
 static inline bool pod_mesh_seen(const pod_mesh_t* m, uint32_t key, uint32_t now) {
     for (unsigned i = 0; i < POD_MESH_SEEN; ++i) {
-        if (m->seen[i] == key && (uint16_t)((now >> 10U) - m->seen_s[i]) <= POD_MESH_SEEN_S) return true;
+        if (m->seen[i] == key && now - m->seen_ms[i] <= POD_MESH_SEEN_S * 1000U) return true;
     }
     return false;
 }
 
 static inline void pod_mesh_remember(pod_mesh_t* m, uint32_t key, uint32_t now) {
     m->seen[m->seen_at] = key;
-    m->seen_s[m->seen_at] = (uint16_t)(now >> 10U);
+    m->seen_ms[m->seen_at] = now;
     m->seen_at = (uint8_t)((m->seen_at + 1U) % POD_MESH_SEEN);
 }
 
@@ -362,12 +364,14 @@ static inline void pod_mesh_drop(pod_mesh_t* m, uint16_t wire_crc) {
 // The ESP32 could read this packet: nobody else needs it, and its sender is the friend.
 static inline void pod_mesh_taken(pod_mesh_t* m, uint16_t wire_crc) {
     pod_mesh_drop(m, wire_crc);
-    for (unsigned i = 0; i < 4U; ++i) {
+    for (unsigned k = 1; k <= 4U; ++k) {  // the newest first: a radio that was restarted repeats the packet from a new address
+        const unsigned i = (m->given_at + 4U - k) % 4U;
         if (!m->given[i].from || m->given[i].crc != wire_crc) continue;
         m->friend_ = m->given[i].from;
         m->friend_hops = m->given[i].hops;
         m->heard_crc = wire_crc;
         m->calls = 0;
+        break;
     }
 }
 
@@ -397,14 +401,18 @@ static inline uint8_t pod_mesh_wrap(pod_mesh_t* m, const uint8_t* frame, uint16_
                                     uint32_t entropy, uint8_t air[POD_MAX_AIR]) {
     const uint16_t crc = pod_get_crc(frame + size - POD_CRC_SIZE);
     const uint8_t kind = frame[POD_HEADER_SIZE];
-    const bool sos = kind == POD_ENV_SOS, call = kind == POD_ENV_PAIR_PACKET;
-    m->sent_times = crc == m->sent_crc ? (uint8_t)(m->sent_times + 1U) : 0U;
-    m->sent_crc = crc;
-    if (m->sent_times) {
+    const bool sos = kind == POD_ENV_SOS, call = kind == POD_ENV_PAIR_PACKET, group = kind == POD_ENV_GROUP;
+    const bool hail = kind == POD_ENV_HAIL && size >= POD_HEADER_SIZE + 3U + POD_CRC_SIZE;
+    const uint16_t whom = hail ? pod_air_get(frame + POD_HEADER_SIZE + 1U) : m->friend_;
+    uint16_t* last = sos || group || hail ? &m->cast_crc : &m->sent_crc;
+    uint8_t* again = sos || group || hail ? &m->cast_times : &m->sent_times;
+    *again = crc == *last ? (uint8_t)(*again + 1U) : 0U;
+    *last = crc;
+    if (*again) {
         pod_mesh_drop(m, crc);
-        if (!call) pod_route_forget(m, m->friend_);  // no receipt came: the way is broken, look for another one
+        if (!call && !group && !sos) pod_route_forget(m, whom);  // no receipt came: the way is broken, look for another one
     }
-    unsigned times = m->sent_times;
+    unsigned times = *again;
     if (call) {  // its packets differ, so they are counted
         if (now - m->called_at > POD_MESH_CALL_MS) m->calls = 0;
         m->called_at = now;
@@ -412,12 +420,12 @@ static inline uint8_t pod_mesh_wrap(pod_mesh_t* m, const uint8_t* frame, uint16_
     }
     // After two failures the friend may have got another address: whoever can read the packet shall answer. A
     // pairing sends two packets at once, so it waits for four.
-    const uint16_t to = sos || times > (call ? 3U : 1U) ? 0U : m->friend_;
+    const uint16_t to = sos || group || (!hail && times > (call ? 3U : 1U)) ? 0U : whom;
     const uint16_t next = pod_route_next(m, to);
-    const unsigned ring = (POD_MESH_RING + m->friend_hops) << (times > 4U ? 4U : times);
+    const unsigned ring = (POD_MESH_RING + (hail ? 0U : m->friend_hops)) << (times > 4U ? 4U : times);
     const bool everywhere = (!call && times > 1U && m->rush_ms <= POD_MESH_RUSH_MS / 2U);
     air[0] = (uint8_t)(POD_AIR_MARK | (frame[2] == 2U ? POD_AIR_NODE : 0U));
-    pod_air_set_ring(air, sos || everywhere || ring > POD_MESH_MOST ? POD_MESH_MOST : ring);
+    pod_air_set_ring(air, sos || group || everywhere || ring > POD_MESH_MOST ? POD_MESH_MOST : ring);
     air[POD_AIR_WAY] = (uint8_t)((sos ? POD_MESH_MOST : m->limit) << 4U);
     air[POD_AIR_SALT] = ++m->salt;
     pod_air_put(air + POD_AIR_FROM, m->address);
@@ -504,7 +512,8 @@ static inline uint16_t pod_mesh_receive(pod_mesh_t* m, const uint8_t* air, uint1
         if (to_us) pod_mesh_say_got(m, air, crc, snr);  // the neighbour did not hear us the first time
         return 0;
     }
-    const bool sos = air[POD_AIR_HEADER] == POD_ENV_SOS, from_friend = from && from == m->friend_ && !sos;
+    const bool sos = air[POD_AIR_HEADER] == POD_ENV_SOS, group = air[POD_AIR_HEADER] == POD_ENV_GROUP,
+               from_friend = from && from == m->friend_ && !sos && !group;
     const bool ours = to == m->address || (!to && from_friend);
     if (from_friend && crc == m->heard_crc) {
         pod_route_forget(m, from);  // a retry: our receipt got lost on this way

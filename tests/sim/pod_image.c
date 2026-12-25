@@ -18,6 +18,7 @@ SysTick_Type sim_systick;
 GPIO_TypeDef sim_gpioa;
 I2C_HandleTypeDef hi2c2;
 TIM_HandleTypeDef htim2;
+USBD_HandleTypeDef hUsbDeviceFS;
 
 #define main sim_pod_main
 #include "Core/Src/main.c"
@@ -33,4 +34,5 @@ SIM_EXPORT void sim_pod_uart(uint8_t byte) {
     sim_usart1.DR = byte;
     USART1_IRQHandler();
 }
+SIM_EXPORT unsigned sim_pod_rear(void) { return rear.percent | rear.queue << 8U | rear.unread << 16U; }
 SIM_EXPORT void sim_pod_dio1(void) { e22_demo_dio1_interrupt_callback(); }

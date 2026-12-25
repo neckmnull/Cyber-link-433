@@ -19,7 +19,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 SRC, POD, WEB, APP = "firmware/src/", "firmware/stm32/Core/", "frontend/companion/js/", "cyber_link_app/lib/"
 PARTS = ("firmware", "tests", "tools", "frontend", "config", ".github", "CMakeLists.txt", "sdkconfig.defaults",
-         "sdkconfig.c6.defaults", "README.md", "SECURITY.md", "CONTRIBUTING.md", "docs")
+         "README.md", "SECURITY.md", "CONTRIBUTING.md", "docs")
 WEB_TESTS = "python tests.test_companion_app.JsBehaviourTests"
 
 
@@ -32,6 +32,21 @@ class Bug(NamedTuple):
 
 
 BUGS = [
+    # ---- a day with the radio
+    Bug("R33", POD + "Inc/pod_mesh.h", "const unsigned i = (m->given_at + 4U - k) % 4U;", "const unsigned i = 4U - k;", "host"),
+    Bug("R34", SRC + "chat_app.cpp", "if ((++texts_lost >= 2 || keys_restored) && !resume->running())",
+        "if (keys_restored && !resume->running())", "radios other_radio_without_keys"),
+    Bug("R35", SRC + "screen_view.cpp", "const string bot3 = dash < s.sas_code.size() ? s.sas_code.substr(dash + 1) : \"\";",
+        "const string bot3 = s.sas_code.substr(3, 3);", "host"),
+    Bug("R36", SRC + "chat_app.cpp", "if (!history.take_spare(master)) card_failed_locked();", "", "radios card_away_and_back"),
+    Bug("R37", SRC + "chat_app.cpp", "if (card::history_to_flash() && history.open()) {", "if (false) {",
+        "radios card_that_only_reads"),
+    Bug("R38", SRC + "chat_app.cpp", "        add_text_locked(std::move(entry));\n        flush_card_locked();\n",
+        "        add_text_locked(std::move(entry));\n", "radios group_power_cut"),
+    Bug("R39", SRC + "chat_app.cpp", "if (ok) ui->sent();", "if (ui->sent(); ok) {}", "radios buttons_of_every_day"),
+    Bug("R40", SRC + "chat_app.cpp", "pressed_in_dark = !screen_on;", "pressed_in_dark = false;", "radios buttons_of_every_day"),
+    Bug("W12", WEB + "app.js", "if (st.errCount >= 3 && Date.now() - st.lostAt >= 120000 && st.s) {", "if (st.errCount >= 3 && st.s) {",
+        WEB_TESTS),
     # ---- link
     Bug("R1", SRC + "security_core.cpp",
         "if (state_ == PairState::WaitCommit || state_ == PairState::WaitReveal) out = fragment_message(1, self_commit_body_);",
@@ -40,7 +55,7 @@ BUGS = [
         "} else if (st == security::PairState::Established) {", "radios strangers_on_air"),
     Bug("R3", SRC + "security_core.h", "constexpr uint32_t max_rx_gap = 1024;", "constexpr uint32_t max_rx_gap = 8;",
         "radios long_silence"),
-    Bug("R4", SRC + "chat_app.cpp", "if (fresh || acks->repeated(rx.packet.bytes, mid)) {", "if (fresh) {",
+    Bug("R4", SRC + "chat_app.cpp", "if (fresh || acks->repeated(packet.bytes, mid)) {", "if (fresh) {",
         "radios lost_receipt"),
     Bug("R5", SRC + "chat_app.cpp", "radio->read_raw(raw_buf, sizeof(raw_buf), 20);",
         "radio->read_raw(raw_buf, sizeof(raw_buf), 4);", "radios last_heard"),
@@ -67,14 +82,14 @@ BUGS = [
     Bug("R16", SRC + "chat_app.cpp", "return pin.size() == 4 && ", "return pin.size() >= 4 && ", "radios codes_are_four_digits"),
     Bug("R17", SRC + "chat_app.cpp", "const bool visible = open && authorized;", "const bool visible = true;",
         "radios lock_hides_the_chat"),
-    Bug("R18", SRC + "chat_app.cpp", "    display::clear_log();\n    display::set_line(2, \"Заблокировано: введите PIN\"",
-        "    display::set_line(2, \"Заблокировано: введите PIN\"", "radios lock_hides_the_chat"),
-    Bug("R19", SRC + "chat_app.cpp", "    display::clear_log();\n    display::set_line(2, std::string(\"ZEROIZE: \")",
-        "    display::set_line(2, std::string(\"ZEROIZE: \")", "radios erase_leaves_nothing"),
+    Bug("R18", SRC + "chat_app.cpp", "    if (st == security::VaultState::Locked) {\n        s.vault", "    if (false) {\n        s.vault",
+        "radios lock_hides_the_chat"),
+    Bug("R19", SRC + "chat_app.cpp", "    if (st == security::VaultState::Zeroized) {\n        s.vault", "    if (false) {\n        s.vault",
+        "radios erase_leaves_nothing"),
     Bug("R20", SRC + "chat_app.cpp", "    vault->lock();\n    offline.resuming = false;",
         "    vault->lock();\n    device_web::stop_server();\n    offline.resuming = false;", "radios lock_hides_the_chat"),
-    Bug("R21", SRC + "chat_app.cpp", "static_cast<unsigned>(pair_state_locked()),\n                    offline.show_channel(channel->active()) ? 1 : 0,",
-        "static_cast<unsigned>(pairing->state()),\n                    channel->active() ? 1 : 0,", "radios duress"),
+    Bug("R21", SRC + "chat_app.cpp", "static_cast<unsigned>(pair_state_locked()),\n                offline.show_channel(channel->active()) ? 1 : 0,",
+        "static_cast<unsigned>(pairing->state()),\n                channel->active() ? 1 : 0,", "radios duress"),
     Bug("R22", SRC + "security_core.cpp", "        secure_zero(pin_key.data(), pin_key.size());\n        if (is_duress) {\n            last_pin_ok_ = true;",
         "        secure_zero(pin_key.data(), pin_key.size());\n        if (true) {\n            last_pin_ok_ = true;", "radios duress"),
     # ---- sensor, screen, sound
@@ -88,14 +103,12 @@ BUGS = [
         "    if (!started_) {\n        started_ = true;\n        step_start_ms_ = now_ms - 90;\n    }", "radios buttons_make_sounds"),
     Bug("R28", SRC + "chat_app.cpp", "} else if (ev != lab_event && now - lab_shown_ms >= 10000) {", "} else {",
         "radios bench_without_sensor"),
-    Bug("R29", SRC + "chat_app.cpp", "                        last_footer_line.clear(); // to be drawn again after that\n", "",
-        "radios bench_without_sensor"),
     Bug("R30", SRC + "chat_app.cpp", "std::min(current - phone_seen, current - wifi_on_at_ms)",
         "(current - (static_cast<int32_t>(phone_seen - wifi_on_at_ms) > 0 ? phone_seen : wifi_on_at_ms))",
         "radios clock_overflow"),
-    Bug("R31", SRC + "chat_app.cpp", "if (state == security::VaultState::Zeroized && guard->should_lock(ev)) {",
-        "if (false) {", "radios sensor_in_release"),
-    Bug("R32", SRC + "c6_peripherals.cpp", '"Е", "Ё", "Ж"', '"Е", "Ж"', "host"),
+    Bug("R31", SRC + "screen_view.cpp", "if (s.vault == Vault::Zeroized) draw_erased();", "if (false) draw_erased();",
+        "radios sensor_in_release"),
+    Bug("R32", SRC + "menu.h", '"Ё", "Ж", "З"', '"Е", "Ж", "З"', "host"),
     # ---- web page of the radio
     Bug("W1", WEB + "app.js", "if (at !== epoch) { // locked, erased or sent meanwhile: ask again", "if (false) {", WEB_TESTS),
     Bug("W2", WEB + "app.js", "      if (at !== wipes) return; // that conversation is gone, and so is its queue\n"
@@ -107,7 +120,7 @@ BUGS = [
     Bug("W4", WEB + "transports.js", "s[k] = s[k] === true;", "s[k] = s[k];", WEB_TESTS),
     Bug("W5", WEB + "transports.js", ".filter((m) => m && Number.isInteger(m.id) && typeof m.st === 'string' && typeof m.text === 'string');",
         ";", WEB_TESTS),
-    Bug("W6", WEB + "transports.js", "return withTimeout(all, ms, 'Рация не отвечает')", "return all", WEB_TESTS),
+    Bug("W6", WEB + "transports.js", "return Promise.race([all, late])", "return all", WEB_TESTS),
     Bug("W7", WEB + "app.js", "if (ttl && now - born > ttl * 1000) st.gone.add(it.key); // for good, even if the clock is set back",
         "if (ttl && now - born > ttl * 1000) continue;", WEB_TESTS),
     Bug("W8", WEB + "app.js", ".replace(/[\\x00-\\x1f\\x7f-\\x9f]+/g, ' ').trim(); // the firmware refuses line breaks", ".trim();",
@@ -121,21 +134,21 @@ BUGS = [
     Bug("T1", "tools/pack_companion_pwa.py", 'packed[9] = 0xFF  # "unknown OS"', 'packed[9] = 0x0A  # "unknown OS"',
         "python tests.test_companion_app.PackBudgetTests"),
     Bug("T2", "tools/stm32_uart_flash.py", "if chip != CHIP_ID:", "if False:", "python tests.test_flash_tools"),
-    Bug("T3", "tools/build_and_flash_device.ps1", 'if ($Action -like "flash-node*" -and $PSBoundParameters.ContainsKey("Profile")) {',
+    Bug("T3", "tools/build_and_flash_device.ps1", 'if ($Action -eq "flash" -and $PSBoundParameters.ContainsKey("Profile")) {',
         "if ($false) {", "python tests.test_flash_tools"),
     # ---- the phone app
     Bug("F1", APP + "core/backend/radio_backend.dart", "      _closeSession(); // now, not after the next poll: the link may be gone\n",
         "", "flutter"),
     Bug("F2", APP + "core/backend/radio_backend.dart", "if (reply.code == 403) return _lostAccess();", "", "flutter"),
-    Bug("F3", APP + "core/backend/radio_backend.dart", "    _node?.messages.clear();\n    _wipe();", "    _wipe();", "flutter"),
+    Bug("F3", APP + "core/backend/radio_backend.dart", "    _node = _node?.withoutSecrets();\n    _wipe();", "    _wipe();", "flutter"),
     Bug("F4", APP + "core/backend/radio_backend.dart", "_peerKey != next.peerKey) _dropQueue();", "_peerKey != next.peerKey) {}",
         "flutter"),
     Bug("F5", APP + "core/backend/radio_backend.dart", "        _confirmedAt = null; // cancelled, timed out or started again",
         "", "flutter"),
     Bug("F6", APP + "core/backend/radio_backend.dart", "        _confirmedAt = null; // the radio may finish another exchange unseen\n",
         "", "flutter"),
-    Bug("F7", APP + "shared/models/node_state.dart", "        final bool value => value,\n        _ => null,",
-        "        final bool value => value,\n        _ => false,", "flutter"),
+    Bug("F7", APP + "shared/models/node_state.dart", "      sos: switch (source['sos']) {\n        final bool value => value,\n        _ => null,",
+        "      sos: switch (source['sos']) {\n        final bool value => value,\n        _ => false,", "flutter"),
     Bug("F8", APP + "app/state/app_controller.dart", "if (radio.epoch != epoch) return", "if (false) return", "flutter"),
     Bug("F9", APP + "core/backend/radio_backend.dart", "      if (_removeExpired()) notifyListeners();\n", "", "flutter"),
     Bug("F10", APP + "core/backend/radio_backend.dart", "r'[\\x00-\\x1F\\x7F-\\x9F]+'", "r'[\\x00-\\x09\\x7F]+'", "flutter"),

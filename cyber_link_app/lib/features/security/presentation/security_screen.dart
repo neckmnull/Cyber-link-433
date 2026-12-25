@@ -54,13 +54,12 @@ class SecurityScreen extends StatelessWidget {
                 title: 'Удалить переписку?',
                 message:
                     'Сообщения исчезнут из приложения, неотправленные не '
-                    'уйдут. Рация помнит последние 32 сообщения, а с картой '
-                    'памяти всю переписку, и покажет её снова, если войти '
-                    'заново.',
+                    'уйдут. Рация хранит переписку у себя и покажет её снова, '
+                    'если войти заново.',
                 confirmLabel: 'Удалить',
                 danger: true,
               );
-              if (confirmed) radio.clearHistory();
+              if (confirmed) controller.clearChatHistory();
             },
           ),
         ],

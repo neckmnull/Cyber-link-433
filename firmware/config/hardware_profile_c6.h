@@ -11,35 +11,14 @@
 //     Right (top->bot): TXD(IO16, 499R series), RXD(IO17), 13(D+), 12(D-), 23, 20, 19, 18, 9(BOOT)
 //   Note: IO10 and IO11 are NOT broken out on ESP32-C6FH4 / Waveshare ESP32-C6-LCD-1.47!
 
-#ifndef STEALTHMESH_C6_PINOUT_CONFIRMED
-#ifdef CONFIG_STEALTHMESH_C6_PINOUT_CONFIRMED
-#define STEALTHMESH_C6_PINOUT_CONFIRMED 1
-#else
-#define STEALTHMESH_C6_PINOUT_CONFIRMED 0
-#endif
-#endif
-
 // Primary RED <-> BLACK Radio Bay UART (6-pin modular pod connector through 1 kOhm + MTS-202 DPDT).
 // Uses UART1 on GPIO18 (TX -> E22 PA10/CON2-6) and GPIO19 (RX <- E22 PA9/CON2-7) so IO16 ROM logs
 // can never leak into the 433 MHz transmitter.
 #define RED_RADIO_UART_NUM 1
 #define RED_RADIO_TX_GPIO 18
 #define RED_RADIO_RX_GPIO 19
-
-#define STM32_A_UART_NUM RED_RADIO_UART_NUM
-#define STM32_A_TX_GPIO RED_RADIO_TX_GPIO
-#define STM32_A_RX_GPIO RED_RADIO_RX_GPIO
-#define STM32_A_NODE_ID 1
-
-// Optional secondary bench channel kept separate from IO16.
-#define STM32_B_UART_NUM 0
-#define STM32_B_TX_GPIO 20
-#define STM32_B_RX_GPIO 17
-#define STM32_B_NODE_ID 2
-
-#define STM32_UART_BAUD 115200
-#define STM32_UART_RX_BUFFER_SIZE 1024
-#define STM32_UART_TX_BUFFER_SIZE 1024
+#define RED_RADIO_UART_BAUD 115200
+#define RED_RADIO_UART_BUFFER 1024
 
 // Physical Anti-Tamper (0.01mm copper cocoon + CD4013BE CR2032 cold latch + PANIC button).
 #define RED_TAMPER_ADC_GPIO 0    // ADC1_CH0 / LP_GPIO0: 2.2k/1k bridge + 0.01mm loop + PANIC to GND

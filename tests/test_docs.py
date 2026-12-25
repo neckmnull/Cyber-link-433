@@ -8,7 +8,8 @@ from tools.test_regressions import BUGS
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT = ["README.md", "SECURITY.md", "cyber_link_app/README.md", "firmware/stm32/README_RU.md", "docs/README.md",
            "docs/BUGS_RU.md", "docs/CHANGES_RU.md", "docs/RELEASE_STATUS_RU.md", "docs/PROJECT_STATUS.md",
-           "docs/BUILD_RU.md", "docs/C6_CHAT_QUICKSTART_RU.md", "docs/MESH_RU.md"]
+           "docs/BUILD_RU.md", "docs/C6_CHAT_QUICKSTART_RU.md", "docs/MESH_RU.md", "docs/GROUPS_RU.md", "docs/NICKS_RU.md",
+           "docs/PROJECT_ANALYSIS_RU.md", "docs/ESP32_C6_STM32_TRANSPORT.md", "docs/TECH_STACK_RU.md", "docs/GLOSSARY_RU.md"]
 
 # A sentence of a document and the line of code that makes it true. Change them together.
 CORE, CHAT = "firmware/src/security_core.h", "firmware/src/chat_app.cpp"
@@ -20,7 +21,7 @@ CLAIMS = [
     (OPEN, "PBKDF2-HMAC-SHA-256, 20 000 повторов", CORE, "uint32_t pbkdf2_iters = 20000"),
     (OPEN, "окно на 64 сообщения", "firmware/src/security_core.cpp", "if (age >= 64U) return false;"),
     (OPEN, "до трёх попыток", "firmware/src/chat_protocol.h", "max_attempts = 3;"),
-    (OPEN, "последние 32 записи", "firmware/src/radio_events.h", "if (history.size() >= 32) {"),
+    (QUICK, "последние 32 записи", "firmware/src/radio_events.h", "if (history.size() >= 32) {"),
     (OPEN, "до 200 байт", "firmware/src/chat_protocol.h", "max_text = 200;"),
     (OPEN, "до 96 байт", "firmware/src/radio_events.h", "return msg.size() <= 96 &&"),
     (OPEN, "до 2048 байт", "firmware/src/device_web.cpp", "if (req->content_len > 2048) {"),
@@ -31,8 +32,8 @@ CLAIMS = [
     (OPEN, "прошивка поднимается только в этом режиме", CHAT, "return open_air() ? full_dbm : usual_dbm;"),
     (OPEN, "20 дБм на микросхеме", "firmware/stm32/Core/Inc/radio.h", "#define RADIO_POWER_MAX_DBM 20"),
     (OPEN, "раз в 1&ndash;30 дней, обычно 7", CHAT, "uint8_t key_days = 7;"),
-    (OPEN, "до 32 записей с карты", CHAT, "place = end - std::min<uint32_t>(end, 32);"),
-    (QUICK, "Чужие SOS и сообщения с таймером на карту не пишутся", "firmware/src/history.h", '!entry.beacon() && entry.text.compare(0, 4, "@TTL") != 0'),
+    (OPEN, "до 32 сохранённых записей", CHAT, "place = std::max(history.first(), end - std::min<uint32_t>(end, 32));"),
+    (QUICK, "Чужие SOS и сообщения с таймером не сохраняются", "firmware/src/history.h", '!entry.beacon() && entry.text.compare(0, 4, "@TTL") != 0'),
     (QUICK, "Срок от 1 до 30 дней", CHAT, "if (days < 1 || days > 30) {"),
     (OPEN, "меньше 2 минут назад", "cyber_link_app/lib/shared/widgets/connection_indicator.dart", "< 120"),
     (OPEN, "413 слишком большой запрос", "firmware/src/device_web.cpp", "send_reply(req, 413,"),
@@ -42,8 +43,9 @@ CLAIMS = [
     (QUICK, "FAT32 и exFAT", "CMakeLists.txt", "FF_FS_EXFAT"),
     (QUICK, "(69 МБ)", "tests/word_context_tests.cpp", "card.size() == 68936704"),
     ("docs/CHANGES_RU.md", "до 5120 самых частых слов", "firmware/src/word_book.h", "near_words = 5120"),
-    (QUICK, "BOOT 2 секунды", "firmware/src/c6_peripherals.cpp", "hw_pair(1500, 35)"),
-    (QUICK, "«Словарь: языков 60»", CHAT, '"Словарь: языков "'),
+    (QUICK, "| 0,4–1,2 с | выбрать", "firmware/src/c6_peripherals.h", "ok_ms = 400, back_ms = 1200, hold_ms = 2500"),
+    (QUICK, "не меньше 700 последних сообщений", "firmware/src/history.h", "per_file = 700"),
+    (QUICK, "`Dictionary=60`", CHAT, "Dictionary=%d"),
     (QUICK, "dist/sd/WORDS.DIC", "firmware/src/card.cpp", '"/sd/WORDS.DIC"'),
     (QUICK, "поиск идёт 2 минуты", CHAT, "if (now - pair_active_ms >= 120000) {"),
     (QUICK, "до 40 см", CORE, "proximity_min_rssi_dbm = -45;"),
@@ -64,7 +66,14 @@ CLAIMS = [
     (MESH, "раз в 5 минут", "tests/mesh_network_tests.cpp", "double pause_s = 300;"),
     (QUICK, "подождите 10 секунд", CHAT, "now - latch_armed_ms >= 10000"),
     ("docs/CHANGES_RU.md", "через 30 минут", "firmware/src/range_agreement.h", "settled_ ? 1800000U"),
-    ("docs/CHANGES_RU.md", "бюджет 56 КБ", "tools/pack_companion_pwa.py", "56 * 1024"),
+    ("docs/GROUPS_RU.md", "до 8 раций", "firmware/src/group.h", "most = 8;"),
+    ("docs/GROUPS_RU.md", "до 8 русских букв", "firmware/src/group.h", "name_size = 16;"),
+    ("docs/GROUPS_RU.md", "потом раз в 10 минут", CHAT, "1500U << std::min(round, 9U), 600000U)"),
+    ("docs/GROUPS_RU.md", "окно на 64 номера", "firmware/src/group.h", "if (age >= 64 ||"),
+    ("docs/NICKS_RU.md", "До 16 английских букв и цифр", "firmware/src/people.h", "max_nick = 16;"),
+    ("docs/NICKS_RU.md", "до пяти раз", "firmware/src/people.h", "if (tries_ == 5) {"),
+    ("docs/NICKS_RU.md", "не покажется ей снова 10 минут", CHAT, "call_refused ? 600000U"),
+    ("docs/CHANGES_RU.md", "бюджет 64 КБ", "tools/pack_companion_pwa.py", "64 * 1024"),
 ]
 
 
@@ -101,6 +110,9 @@ class DocumentTests(unittest.TestCase):
                         self.assertIn(test, tests, name)
         for name in ("docs/CHANGES_RU.md", "docs/RELEASE_STATUS_RU.md", OPEN):
             self.assertIn(f"{len(scenarios)} сценари", read(name), name)
+        for name, tested in (("docs/GROUPS_RU.md", "group_"), ("docs/NICKS_RU.md", "find_"), ("docs/NICKS_RU.md", "people_")):
+            for scenario in (s for s in scenarios if s.startswith(tested)):
+                self.assertIn(f"`{scenario}`", read(name), name)
 
     def test_links_lead_to_files(self):
         for name in CURRENT:

@@ -6,8 +6,7 @@
 #include "check.h"
 #include "json_escape.h"
 #include "lora.h"
-#include "qr_code.h"
-#include "text_wrap.h"
+#include "screen_view.h"
 #include "sim/world.h"
 #include "../firmware/stm32/Core/Inc/pod_mesh.h"
 #include "../firmware/stm32/Core/Inc/radio.h"
@@ -48,23 +47,7 @@ struct Unit : Radio {
     std::deque<std::pair<int, int>> sound; // tone in Hz and its length in ms
     bool shakes = false;
     std::map<std::string, std::pair<Alarm, int64_t>> alarms; // also those that lasted for one beep
-    // The newer screen draws its menu in the browser. It gets the knob and the buttons as this board feels them,
-    // and everything it shows about keys and messages comes from the texts of the firmware.
-    struct Note {
-        int id;
-        bool mine;
-        int state; // 0 on its way, 1 delivered, 2 no answer
-        int64_t at;
-        int tries;
-        std::string text;
-        int hops = 0; // other radios on its way
-    };
-    bool modern = false, boot_key = false;
-    std::vector<std::pair<std::string, int>> events;
-    std::deque<Note> notes;
-    std::string vault = "locked", code, why, distress;
-    bool paired = false, silent = false, beacon = false;
-    int unread = 0, beacons = 0;
+    bool boot_key = false;
     int hops = 0, hop_limit = 0, relayed = 0; // what the firmware says about the mesh; limit 0: it has none
     bool relay = false;
     std::vector<int> probes;             // holes watched by the oscilloscope
@@ -74,6 +57,7 @@ struct Unit : Radio {
     static Unit& of(void* self) { return *static_cast<Unit*>(static_cast<Radio*>(self)); }
 
     Unit(World& world, int number) : Radio(world, number) {
+        picture.assign(screen::W * screen::H, 0);
         pod_writes = chip.uart_tx;
         chip.uart_tx = [](void* s, const uint8_t* data, uint16_t size) {
             if (of(s).wires.second) pod_writes(s, data, size);
@@ -149,16 +133,12 @@ struct Unit : Radio {
         for (auto a = alarms.begin(); a != alarms.end();) a = a->second.second < w.now - 5000000 ? alarms.erase(a) : std::next(a);
         sensors();
         controls(pcb.esp_on && !pcb.esp_high("TXD"));
-        follow();
         shakes = pcb.part("J_VIB").amp() > 0.05;
         const int heard = pcb.part("J_BUZ").amp() > 0.005 ? tone : 0;
         if (!sound.empty() && sound.back().first == heard) sound.back().second += static_cast<int>(dt * 1000);
         else sound.emplace_back(heard, static_cast<int>(dt * 1000));
         if (sound.size() > 100) sound.pop_front();
-        if (console.size() > 6000) {
-            console.erase(0, console.size() - 4000);
-            read_ = console.size();
-        }
+        if (console.size() > 6000) console.erase(0, console.size() - 4000);
 
         const double pod_volt = pcb.pod_v33();
         if (!pod.on() && pod_volt > 3.0) pod_on();
@@ -186,28 +166,13 @@ struct Unit : Radio {
     }
     void turn_knob(int clicks) {
         for (int k = 0; k < std::min(std::abs(clicks), 16); ++k)
-            for (const auto& [a, b] : pcb.click(clicks > 0)) {
-                const int step = decoder_.update(a, b);
-                if (!modern) turns += step;
-                else if (step) touch("turn", step);
-            }
+            for (const auto& [a, b] : pcb.click(clicks > 0)) turns += decoder_.update(a, b);
     }
-    void keep_awake() { if (plan_ == Plan::None) turns = nudge_ = -nudge_; } // a step there and back
+    void wake() { if (!light) turns = 1; } // the first touch only lights the screen
     std::function<void(size_t)> whispers; // a packet of ESP-NOW, 2.4 GHz
     void espnow_send(const uint8_t* data, size_t size) override {
         if (whispers) whispers(size);
         Radio::espnow_send(data, size);
-    }
-    void call_for_help() { plan_ = Plan::Find, plan_at_ = w.now, plan_steps_ = 0; }
-    void refuse() { refuse_until_ = w.now + 120000; }
-    void on_air(const Packet& p) { // one packet has left the antenna
-        if (p.hops()) return; // of another radio
-        const int salt = p.data[POD_AIR_SALT]; // the pod itself repeats a packet with the same salt
-        if (p.kind() == POD_ENV_SECURE_DATA && salt != salt_ && !notes.empty() && notes.back().mine && !notes.back().state) ++notes.back().tries;
-        salt_ = salt;
-        if (p.kind() != POD_ENV_SOS) return;
-        beacon = true;
-        ++beacons;
     }
     std::string console_line(const std::string& text) {
         if (!esp.on()) return "";
@@ -235,118 +200,10 @@ struct Unit : Radio {
     }
 
 private:
-    // What the hand does reaches the firmware's own menu or the newer screen, never both.
     void controls(bool pressed) {
-        ok = pair = false;
-        if (!modern) {
-            ok = pressed;
-            pair = boot_key;
-        } else {
-            using peripherals::ButtonEvent;
-            const auto now = static_cast<uint32_t>(w.now / 1000);
-            const auto a = knob_key_.update(pressed, now), b = pair_key_.update(boot_key, now);
-            if (a != ButtonEvent::None) touch(a == ButtonEvent::ShortPress ? "ok" : "hold", 0);
-            if (b != ButtonEvent::None) touch(b == ButtonEvent::ShortPress ? "back" : "backhold", 0);
-        }
-        if (refuse_until_ > w.now) pair = true;
-        if (plan_ == Plan::None) return;
-        // SOS has no console command: its line is found in the menu and held, as a person would do.
-        const auto wait = [this](Plan next, int64_t ms) { plan_ = next, plan_at_ = w.now + ms * 1000; };
-        const bool due = w.now >= plan_at_;
-        switch (plan_) {
-        case Plan::Find:
-            if (!due) break;
-            if (line[3].find("SOS") != std::string::npos) wait(Plan::Hold, 1300);
-            else if (++plan_steps_ > 60 || !esp.on()) plan_ = Plan::None;
-            else turns = 1, wait(Plan::Find, 80);
-            break;
-        case Plan::Hold:
-            ok = !due;
-            if (due) wait(Plan::Look, 250);
-            break;
-        case Plan::Look:
-            if (!due) break;
-            if (line[3].find("ещё раз") != std::string::npos) {
-                wait(Plan::Hold, 1300);
-            } else {
-                beacon = line[3].find("Стоп") != std::string::npos || line[3].find("стоп") != std::string::npos;
-                if (!beacon) beacons = 0;
-                plan_ = Plan::None;
-            }
-            break;
-        case Plan::None: break;
-        }
+        ok = pressed;
+        pair = boot_key;
     }
-    void touch(const char* what, int step) {
-        if (light) events.emplace_back(what, step); // the first touch only lights the screen
-        keep_awake();
-    }
-    void follow() {
-        if (!esp.on()) return;
-        const auto starts = [](const std::string& s, const char* with) { return s.rfind(with, 0) == 0; };
-        const std::string& foot = line[3];
-        if (starts(foot, "PIN1:") || starts(foot, "ДУР")) vault = "new";
-        else if (starts(foot, "PIN:")) vault = "locked";
-        else if (starts(foot, "КЛЮЧИ")) vault = "erased";
-        else if (starts(foot, "[") || starts(foot, "> ") || starts(foot, "SAS ") || starts(foot, "Т:")) vault = "open";
-        if (vault == "open") unread = 0;
-        if (starts(line[2], "Режим:")) silent = line[2].find("SILENT") != std::string::npos;
-
-        const size_t fresh = std::min<size_t>(logged - logged_seen_, log.size());
-        logged_seen_ = logged;
-        for (size_t k = log.size() - fresh; k < log.size(); ++k) {
-            const std::string& text = log[k];
-            if (starts(text, "> ")) {
-                const size_t mark = line[2].find('#');
-                notes.push_back({mark == std::string::npos ? 0 : std::atoi(line[2].c_str() + mark + 1), true, 0, w.now, 0, text.substr(2)});
-            } else if (text == "< Новое сообщение") {
-                ++unread;
-            } else if (starts(text, "< ")) {
-                notes.push_back({0, false, 1, w.now, 0, text.substr(2), through(line[2])});
-            } else if (starts(text, "SOS: ")) {
-                distress = text.substr(5);
-            } else if (text == "Сессия E2EE активна" || text == "Связь восстановлена") {
-                paired = true;
-                code.clear();
-            } else if (starts(text, "КЛЮЧИ УНИЧТОЖЕНЫ: ")) {
-                forget();
-                why = text.substr(text.find(": ") + 2);
-            } else if (starts(text, "Батареи сели")) {
-                why = "BATTERIES_EMPTY";
-            }
-            if (notes.size() > 32) notes.pop_front();
-        }
-
-        const std::string said = console.substr(std::min(read_, console.size()));
-        read_ = console.size();
-        for (const auto& [words, state] : {std::pair<const char*, int>{" delivered E2EE)", 1}, {" NOT delivered", 2}}) {
-            for (size_t at = said.find(words); at != std::string::npos; at = said.find(words, at + 1)) {
-                const size_t mark = said.rfind('#', at);
-                if (mark == std::string::npos) continue;
-                const int id = std::atoi(said.c_str() + mark + 1);
-                for (auto& n : notes) if (n.mine && n.id == id && !n.state) n.state = state, n.hops = state == 1 ? through(line[2]) : 0;
-            }
-        }
-        static const std::string verify = "6-DIGIT SAS: ";
-        const size_t at = said.rfind(verify);
-        if (at != std::string::npos) code = said.substr(at + verify.size(), 7);
-        if (line[2] == "Вторая рация не ответила" || line[2] == "Спаривание отменено" || starts(line[2], "ТРЕВОГА")) code.clear();
-    }
-    static int through(const std::string& text) { // "Доставлено E2EE #5 через 2"
-        const size_t at = text.find(" через ");
-        return at == std::string::npos ? 0 : std::atoi(text.c_str() + at + std::string(" через ").size());
-    }
-    void forget() { // what lives only in the memory of a running radio
-        notes.clear();
-        events.clear();
-        code.clear();
-        why.clear();
-        distress.clear();
-        paired = beacon = false;
-        unread = beacons = 0;
-        plan_ = Plan::None;
-    }
-
     void sensors() {
         loop_mv = pcb.esp_mv("0");
         latch_mv = pcb.esp_mv("1");
@@ -354,8 +211,6 @@ private:
         die_c = static_cast<float>(pcb.celsius);
     }
     void boot() {
-        forget();
-        silent = false;
         esp_library = release ? release_library : lab_library;
         const bool pod_powered = pod.on();
         try {
@@ -363,22 +218,12 @@ private:
         } catch (const PowerOff&) {
         }
         if (!pod_powered) pod_off(); // the world always starts both
-        logged_seen_ = logged = 0;
-        logged = static_cast<unsigned>(log.size());
-        read_ = 0;
         pcb.esp_on = esp.on(); // the firmware switches the pull-ups on before it looks at the knob
         pcb.step(0.001);
         decoder_.reset();
         decoder_.update(pcb.esp_high("RXD"), pcb.esp_high("20"));
     }
 
-    enum class Plan { None, Find, Hold, Look };
-    Plan plan_ = Plan::None;
-    int64_t plan_at_ = 0, refuse_until_ = 0;
-    int plan_steps_ = 0, nudge_ = 1, salt_ = -1;
-    unsigned logged_seen_ = 0;
-    size_t read_ = 0;
-    peripherals::ButtonTracker knob_key_{1000, 35}, pair_key_{1500, 35}; // as in c6_peripherals.cpp
     peripherals::QuadratureDecoder decoder_;
     int64_t powered_at_ = -1, wires_at_ = 0;
     bool rewired_ = true, was_on_ = false, pod_was_on_ = false, armed_ = false;
@@ -576,7 +421,7 @@ public:
     bool guests_steer = false;
 
     void act(const std::string& line);
-    std::string state(int shown, bool screens);
+    std::string state(int shown);
     std::string board() const;
     std::string check_state();
 
@@ -592,8 +437,7 @@ private:
         const uint16_t next = pod_air_next(p.data.data());
         const int to = next ? names_[next] : between ? 0 : 3 - from;
         air.write({static_cast<double>(world.now) / 1e6, from, p.sf, kind, p.data.size(), -200, -99, true, 0, to, hops, p.from->chip.power_dbm + 15});
-        if (from < 3) unit(from).on_air(p);
-        else if (kind != POD_AIR_GOT) ++stations[static_cast<size_t>(from) - 3].helped;
+        if (from > 2 && kind != POD_AIR_GOT) ++stations[static_cast<size_t>(from) - 3].helped;
         if (!to || (kind != POD_ENV_SECURE_DATA && kind != POD_ENV_SECURE_ACK)) return;
         if (static_cast<int>(way.size()) < hops) return way.clear(); // the beginning was a search
         way.resize(static_cast<size_t>(hops));
@@ -699,11 +543,7 @@ void Bench::act(const std::string& line) {
     if (what == "knob") p.knob = on();
     else if (what == "panic") p.panic = on();
     else if (what == "pair") u.boot_key = on();
-    else if (what == "modern") u.modern = on();
-    else if (what == "sos") u.call_for_help();
-    else if (what == "refuse") u.refuse();
-    else if (what == "heard") u.distress.clear();
-    else if (what == "wake") u.keep_awake();
+    else if (what == "wake") u.wake();
     else if (what == "turn") u.turn_knob(static_cast<int>(value(in, -16, 16)));
     else if (what == "reset") u.reset();
     else if (what == "antenna") u.antenna = on();
@@ -781,7 +621,7 @@ std::string Bench::board() const {
            }) + "}";
 }
 
-std::string Bench::state(int shown, bool screens) {
+std::string Bench::state(int shown) {
     const auto whole = [](int x) { return std::to_string(x); };
     // Full power: a radio lowers it by itself when the neighbour is near.
     const double full = Air::power(first.chip.power_dbm > RADIO_POWER_DBM ? RADIO_POWER_MAX_DBM : RADIO_POWER_DBM) - (first.antenna ? 0 : 35), ear = full - (second.antenna ? 0 : 35);
@@ -804,40 +644,14 @@ std::string Bench::state(int shown, bool screens) {
                       }) + ",\"curve\":" + array(curve, number) + ",\"chirps\":" + array(air.heard.sent, whole) + ",\"heard\":" + array(air.heard.heard, whole) + ",\"radios\":[";
     for (Unit* u : {&first, &second}) {
         Pcb& p = u->pcb;
-        std::vector<std::string> rows; // the screen shows the last 20 rows of 28 letters
-        std::vector<int> tints;
-        for (size_t k = 0; k < u->log.size(); ++k) {
-            for (auto& row : wrap_utf8(u->log[k], 28)) {
-                rows.push_back(std::move(row));
-                tints.push_back(k < u->log_color.size() ? u->log_color[k] : 0);
-            }
-        }
-        if (rows.size() > 20) {
-            rows.erase(rows.begin(), rows.end() - 20);
-            tints.erase(tints.begin(), tints.end() - 20);
-        }
-        std::string code; // the same matrix as on the real screen
-        qr::Matrix matrix{};
-        if ((u->qr || u->ap) && qr::encode(qr::wifi_login(u->ssid, u->pass), matrix)) {
-            for (const auto& line : matrix) for (bool dark : line) code += dark ? '1' : '0';
-        }
         p.copper_currents();
         out += std::string(u == &first ? "" : ",") + "{\"on\":" + flag(u->esp.on()) + ",\"crash\":" + word(u->crash) +
-               ",\"light\":" + flag(u->light) + ",\"lines\":" + array(u->line, word) + ",\"rows\":" + array(rows, word) +
-               ",\"tints\":" + array(u->line_color, whole) + ",\"rowtints\":" + array(tints, whole) + ",\"code\":\"" + code + "\"" +
-               ",\"modern\":" + flag(u->modern) + ",\"vault\":" + word(u->vault) + ",\"paired\":" + flag(u->paired) + ",\"sas\":" + word(u->code) +
-               ",\"why\":" + word(u->why) + ",\"silent\":" + flag(u->silent) + ",\"beacon\":" + flag(u->beacon) + ",\"beacons\":" + whole(u->beacons) +
-               ",\"distress\":" + word(u->distress) + ",\"unread\":" + whole(u->unread) +
+               ",\"light\":" + flag(u->light) + ",\"frames\":" + std::to_string(u->frames) + ",\"text\":" + word(u->shown) +
                ",\"relay\":" + flag(u->relay) + ",\"limit\":" + whole(u->hop_limit) + ",\"hops\":" + whole(u->hops) + ",\"relayed\":" + whole(u->relayed) +
-               ",\"notes\":" + array(u->notes, [this](const Unit::Note& n) {
-                   return "[" + std::to_string(n.id) + "," + flag(n.mine) + "," + std::to_string(n.state) + "," + number(static_cast<double>(world.now - n.at) / 1e6) + "," +
-                          std::to_string(n.tries) + "," + word(n.text) + "," + std::to_string(n.hops) + "]";
-               }) +
-               ",\"events\":" + (screens ? array(u->events, [](const std::pair<std::string, int>& e) { return "[" + word(e.first) + "," + std::to_string(e.second) + "]"; }) : "[]") +
                ",\"fragile\":" + flag(p.fragile) + ",\"hours\":" + number(p.hours_left()) + ",\"charge\":" + number(Pcb::volt_charge(p.battery)) +
                ",\"probes\":" + array(u->probes, whole) + ",\"scope\":" +
                array(u->scope, [](const std::deque<float>& line) { return array(line, [](float x) { return number(std::round(x * 1000) / 1000); }); }) +
-               ",\"qr\":" + flag(u->qr) + ",\"ap\":" + flag(u->ap) + ",\"ssid\":" + word(u->ssid) + ",\"pass\":" + word(u->pass) +
+               ",\"ap\":" + flag(u->ap) +
                ",\"phone\":\"http://127.0.0." + std::to_string(u->node + 1) + ":" + std::to_string(main_port + 1) + "/\"" +
                ",\"pod\":" + flag(u->pod.on()) + ",\"sends\":" + flag(u->mode == SIM_TX) + ",\"sf\":" + std::to_string(u->chip.sf) +
                ",\"wires\":[" + flag(u->wires.first) + "," + flag(u->wires.second) + "]" + ",\"shakes\":" + flag(u->shakes) +
@@ -852,7 +666,6 @@ std::string Bench::state(int shown, bool screens) {
                ",\"io0\":" + std::to_string(p.esp_mv("0")) + ",\"io1\":" + std::to_string(p.esp_mv("1")) + ",\"q\":[" + flag(p.q1) + "," + flag(p.q2) + "]" +
                ",\"alarms\":" + array(u->alarms, [](const auto& a) { return "[" + word(a.second.first.part) + "," + word(a.second.first.text) + "]"; }) + "}";
         u->sound.clear();
-        if (screens) u->events.clear(); // only the page that draws the screens may take them
     }
     const Pcb& p = unit(shown).pcb;
     out += "],\"holes\":[";
@@ -918,7 +731,11 @@ WebReply serve_bench(Bench& bench, const std::filesystem::path& page, const WebR
         const bool pilot = id.empty() || bench.steers(id, guest, false);
         out.body = "{\"steers\":" + flag(pilot) + ",\"maySteer\":" + flag(!guest || bench.guests_steer) + ",\"watching\":" + std::to_string(bench.watching()) +
                    ",\"guestsSteer\":" + flag(bench.guests_steer) + ",\"link\":" + word(guest ? "" : bench.link) + "," +
-                   bench.state(in.query.rfind("2", 0) == 0 ? 2 : 1, pilot && in.query.find("screens") != std::string::npos).substr(1);
+                   bench.state(in.query.rfind("2", 0) == 0 ? 2 : 1).substr(1);
+    } else if (in.path == "/api/screen") { // RGB565, as the firmware has drawn it
+        const auto& picture = bench.unit(in.query == "2" ? 2 : 1).picture;
+        out.body.assign(reinterpret_cast<const char*>(picture.data()), picture.size() * sizeof(picture[0]));
+        out.headers["Content-Type"] = "application/octet-stream";
     } else if (in.path == "/api/board") {
         out.body = bench.board();
     } else if (in.path == "/api/check") {
@@ -978,9 +795,15 @@ void test_mesh(Expect expect) {
     Bench b(433);
     describe = nullptr;
     const auto text = [&b](const std::string& words, double seconds) { // true if the receipt has come
+        b.first.console.clear();
         b.first.console_line(words);
-        for (double t = 0; t < seconds && (b.first.notes.empty() || b.first.notes.back().text != words || !b.first.notes.back().state); t += 0.1) b.run(0.1);
-        return !b.first.notes.empty() && b.first.notes.back().text == words && b.first.notes.back().state == 1;
+        const std::string took = "Передано в эфир #";
+        const size_t at = b.first.console.find(took);
+        if (at == std::string::npos) return false;
+        const std::string id = std::to_string(std::atoi(b.first.console.c_str() + at + took.size()));
+        const auto said = [&](const char* what) { return b.first.console.find("(#" + id + what) != std::string::npos; };
+        for (double t = 0; t < seconds && !said(" delivered") && !said(" NOT delivered"); t += 0.1) b.run(0.1);
+        return said(" delivered");
     };
     const auto sooner_or_later = [&text](const std::string& words, double seconds) { // a person repeats what was not delivered
         for (int k = 0; k < 4; ++k) if (text(words + " " + std::to_string(k), seconds)) return true;
@@ -1000,9 +823,10 @@ void test_mesh(Expect expect) {
     b.act("0 stations 3"); // 2.25 km apart
     b.run(1);
     const bool came = sooner_or_later("over three pods", 60) && sooner_or_later("the way is known", 60);
+    b.act("1 wake");
     b.run(3);
-    expect("через три платы сообщение доходит, рация пишет, через сколько", came && b.first.hops == b.first.notes.back().hops && b.first.notes.back().hops > 0 && b.first.notes.back().hops <= 3);
-    expect("путь на сцене тот же, что в прошивке", static_cast<int>(b.way.size()) == b.first.notes.back().hops + 2 && b.way.front() == 2 && b.way.back() == 1);
+    expect("через три платы сообщение доходит, рация пишет, через сколько", came && b.first.hops > 0 && b.first.hops <= 3 && b.first.screen_has("через " + std::to_string(b.first.hops)));
+    expect("путь на сцене тот же, что в прошивке", static_cast<int>(b.way.size()) == b.first.hops + 2 && b.way.front() == 2 && b.way.back() == 1);
     expect("платы считают пересланное", b.stations[1].helped > 0);
     b.act("0 station 1");
     expect("без средней платы пути нет", !text("one is off", 60));
@@ -1015,8 +839,10 @@ void test_mesh(Expect expect) {
     b.act("0 stations 10");
     b.act("0 distance 22000");
     b.run(1);
-    expect("цепочка из десяти плат", sooner_or_later("ten", 90) && b.first.notes.back().hops >= 8);
-    Json::parse(b.state(1, true));
+    const bool ten = sooner_or_later("ten", 90);
+    b.run(3);
+    expect("цепочка из десяти плат", ten && b.first.hops >= 8);
+    Json::parse(b.state(1));
 
     // Both batteries of the second radio die: it is as new. One alive battery keeps the keys.
     b.act("0 stations 0");
@@ -1025,20 +851,20 @@ void test_mesh(Expect expect) {
     b.run(30);
     b.act("2 pack 1");
     b.run(4);
-    expect("пока жива CR2032, ключи остаются", b.second.vault == "locked");
+    expect("пока жива CR2032, ключи остаются", b.second.screen_has("Замок"));
     b.act("2 remove BT_CR2032");
     b.act("2 pack 0");
     b.run(10);
     b.act("2 remove BT_CR2032");
     b.act("2 pack 1");
     b.run(4);
-    expect("сели обе батареи выключенной рации: она как новая", b.second.vault == "new" && b.second.why == "BATTERIES_EMPTY");
+    expect("сели обе батареи выключенной рации: она как новая", b.second.screen_has("Первый PIN") && b.second.screen_has("Сброс: сели АКБ"));
     b.pair(false);
     b.run(45);
     b.act("2 remove BT_CR2032");
     b.act("2 battery 3.0");
     b.run(60);
-    expect("садятся на ходу: ключи стёрты", b.second.vault == "erased" && b.second.why == "BATTERIES_EMPTY");
+    expect("садятся на ходу: ключи стёрты", b.second.screen_has("Ключи стёрты Сели батареи."));
 }
 
 int self_test() {
@@ -1050,6 +876,12 @@ int self_test() {
     Bench b(868);
     describe = nullptr;
     const auto shows = [](Unit& u, const char* text) { return u.screen_has(text); };
+    const auto press = [&b](const std::string& who, double seconds) {
+        b.act(who + " knob 1");
+        b.run(seconds);
+        b.act(who + " knob 0");
+        b.run(0.4);
+    };
     const auto linked = [&b] { return b.first.status().find("E2EE=1") != std::string::npos && b.second.status().find("E2EE=1") != std::string::npos; };
     b.run(3);
     expect("обе рации включились от платы", b.first.esp.on() && b.second.esp.on() && b.first.pod.on());
@@ -1059,46 +891,33 @@ int self_test() {
     b.first.console_line("hello");
     b.run(8);
     expect("сообщение дошло", shows(b.second, "hello") && shows(b.first, "Доставлено"));
-    expect("новый экран знает о доставке", !b.first.notes.empty() && b.first.notes.back().state == 1 && !b.second.notes.empty() && b.second.notes.back().text == "hello");
 
-    b.act("1 modern 1");
-    const auto touched = [&b](const char* what) {
-        for (const auto& e : b.first.events) if (e.first == what) return true;
-        return false;
-    };
-    const auto press = [&b](double seconds) {
-        b.act("1 knob 1");
-        b.run(seconds);
-        b.act("1 knob 0");
-        b.run(0.2);
-    };
-    b.act("1 turn 1"); // lights the screen
-    b.run(0.5);
-    b.first.events.clear();
-    int right = 0, left = 0;
-    for (int way : {1, -1, -1, 1, 1, -1}) {
+    for (int way : {1, 1, -1, -1, -1, 1, 1, 1, 1, -1}) { // from "На связи, ОК" two phrases on
         b.act("1 turn " + std::to_string(way));
         b.run(0.05);
     }
-    for (const auto& e : b.first.events) (e.second > 0 ? right : left) += e.second;
-    expect("ни один щелчок ручки не теряется, даже при развороте", right == 3 && left == -3);
-    press(0.1);
-    expect("ручка доходит до нового экрана через плату", touched("turn") && touched("ok") && !touched("hold"));
-    press(1.3);
-    expect("долгое нажатие отличается от короткого", touched("hold"));
-    b.first.events.clear();
-    b.act("1 pin J_EC11 3");
-    press(0.1);
-    expect("с отпаянным проводом SW нажатия нет", !touched("ok"));
-    b.act("1 repair");
-    b.act("1 modern 0");
-
-    b.act("2 sos");
-    b.run(12);
-    expect("SOS со второй рации слышен на первой", b.second.beacon && !b.first.distress.empty());
-    b.act("2 sos");
+    b.run(0.3);
+    expect("ни один щелчок ручки не теряется, даже при развороте", shows(b.first, "Жду на точке"));
+    press("1", 0.1);
     b.run(6);
-    expect("маяк SOS выключается", !b.second.beacon);
+    expect("нажатие доходит до меню через плату: фраза ушла", shows(b.second, "Жду на точке"));
+    b.act("1 pin J_EC11 3");
+    b.act("1 turn 1");
+    press("1", 0.1);
+    b.run(6);
+    expect("с отпаянным проводом SW нажатия нет", !shows(b.second, "Выдвигаюсь"));
+    b.act("1 repair");
+
+    b.act("2 wake");
+    b.run(0.3);
+    press("2", 1.3);
+    expect("долгое нажатие спрашивает про маяк", shows(b.second, "Включить маяк?"));
+    press("2", 1.3);
+    b.run(12);
+    expect("SOS со второй рации слышен на первой", shows(b.first, "Отправитель не проверен"));
+    press("2", 1.3);
+    b.run(1);
+    expect("маяк SOS выключается", shows(b.second, "Маяк SOS выключен"));
     b.pair(true);
     b.run(30);
     expect("новый обмен ключами при живом канале", linked() && std::any_of(b.air.log.begin(), b.air.log.end(), [&b](const auto& l) { return l.kind == 0xE3 && l.at > static_cast<double>(b.world.now) / 1e6 - 30; }));
@@ -1166,7 +985,7 @@ int self_test() {
         }
         expect(("отклонена команда '" + std::string(bad) + "'").c_str(), refused);
     }
-    Json::parse(b.state(1, true));
+    Json::parse(b.state(1));
     Json::parse(b.board());
     expect("управляет одна страница, вторая смотрит", b.steers("one", false, false) && !b.steers("two", false, false) && b.steers("one", false, false));
     expect("вторая может взять управление", b.steers("two", false, true) && !b.steers("one", false, false));

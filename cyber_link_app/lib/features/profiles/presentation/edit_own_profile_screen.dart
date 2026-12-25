@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../app/state/app_controller.dart';
+import '../../../core/backend/wire_codec.dart';
 import '../../../shared/models/user_profile.dart';
 import '../../../shared/widgets/ui_components.dart';
+import 'avatar_style_sheet.dart';
 import 'pick_avatar.dart';
 import 'profile_avatar.dart';
 
@@ -15,7 +18,8 @@ class EditOwnProfileScreen extends StatelessWidget {
     final controller = AppControllerScope.of(context);
     final profile = controller.profile;
     return _EditForm(
-      initialNickname: profile.nickname,
+      // A radio with nicks takes only what others can type and read.
+      initialNickname: controller.radio.node?.nick ?? profile.nickname,
       initialUsername: profile.username ?? '',
       initialBio: profile.bio,
       avatarPath: profile.avatarPath,
@@ -66,12 +70,8 @@ class _EditFormState extends State<_EditForm> {
 
   String get _initials {
     final nickname = _nicknameController.text.trim();
-    if (nickname.isEmpty) return widget.initialNickname;
-    return nickname
-        .split(RegExp(r'\s+'))
-        .take(2)
-        .map((part) => part.isEmpty ? '?' : part.substring(0, 1))
-        .join();
+    if (nickname.isEmpty) return initialsOf(widget.initialNickname);
+    return initialsOf(nickname);
   }
 
   Future<void> _pickImage() async {
@@ -92,8 +92,14 @@ class _EditFormState extends State<_EditForm> {
 
   Future<void> _save() async {
     final controller = AppControllerScope.of(context);
+    final nick = _nicknameController.text.trim();
+    if (controller.radio.node?.nick case final before? when before != nick) {
+      final error = validateNick(nick) ?? await controller.radio.setNick(nick);
+      if (!mounted) return;
+      if (error != null) return showAppSnackBar(context, error);
+    }
     final saved = await controller.updateProfile(
-      nickname: _nicknameController.text,
+      nickname: nick.isEmpty ? controller.profile.nickname : nick,
       username: _usernameController.text,
       bio: _bioController.text,
       avatarPath: _pickedAvatarPath,
@@ -113,6 +119,9 @@ class _EditFormState extends State<_EditForm> {
 
   @override
   Widget build(BuildContext context) {
+    final controller = AppControllerScope.of(context);
+    final avatarStyle = controller.settings.profileAvatar();
+    final onAir = controller.radio.node?.nick != null;
     final effectiveAvatarPath = _avatarRemoved
         ? null
         : _pickedAvatarPath ?? widget.avatarPath;
@@ -121,15 +130,58 @@ class _EditFormState extends State<_EditForm> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          ProfileAvatar(initials: _initials, imagePath: effectiveAvatarPath),
+          ProfileAvatar(
+            initials: _initials,
+            imagePath: effectiveAvatarPath,
+            style: avatarStyle,
+          ),
           const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              TextButton.icon(
+                onPressed: _pickingAvatar
+                    ? null
+                    : () => editAvatarStyle(
+                        context,
+                        storageKey: 'profile',
+                        initials: _initials,
+                        current: avatarStyle,
+                      ),
+                icon: const Icon(Icons.palette_outlined),
+                label: const Text('Настроить аватар'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _pickingAvatar ? null : _pickImage,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: const Text('Заменить изображение'),
+              ),
+              if (effectiveAvatarPath != null)
+                OutlinedButton.icon(
+                  onPressed: _pickingAvatar
+                      ? null
+                      : () => setState(() => _avatarRemoved = true),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Удалить аватар'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
           TextField(
             controller: _nicknameController,
-            decoration: const InputDecoration(
+            onChanged: (_) => setState(() {}),
+            maxLength: onAir ? 16 : 40,
+            inputFormatters: [
+              if (onAir)
+                FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]')),
+            ],
+            decoration: InputDecoration(
               labelText: 'Ник',
-              hintText: 'Как вас показывать',
+              hintText: onAir ? 'Lev17' : 'Как вас показывать',
+              helperText: onAir ? 'До 16 английских букв и цифр' : null,
             ),
-            maxLength: 40,
           ),
           const SizedBox(height: 12),
           TextField(
@@ -148,27 +200,6 @@ class _EditFormState extends State<_EditForm> {
             ),
             maxLines: 3,
             maxLength: kMaxBioLength,
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              if (effectiveAvatarPath != null)
-                OutlinedButton.icon(
-                  onPressed: _pickingAvatar
-                      ? null
-                      : () => setState(() => _avatarRemoved = true),
-                  icon: const Icon(Icons.delete_outline),
-                  label: const Text('Удалить аватар'),
-                ),
-              OutlinedButton.icon(
-                onPressed: _pickingAvatar ? null : _pickImage,
-                icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('Заменить изображение'),
-              ),
-            ],
           ),
           const SizedBox(height: 24),
           FilledButton(

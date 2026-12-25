@@ -313,6 +313,7 @@ struct Radio : EspBoard {
             r.w.at(r.pod.now, [&r, bytes = std::vector<uint8_t>(data, data + size)] { r.give_esp(bytes); });
         };
         chip.mode = [](void* s, int mode) { static_cast<Radio*>(s)->set_mode(mode); };
+        give_number(place);
         w.radios.push_back(this);
     }
     ~Radio() override {
@@ -329,20 +330,23 @@ struct Radio : EspBoard {
     std::string cookie;
     int64_t uptime_us = 0; // the clock at power-on, to test its overflow
 
+    void give_number(int n) { // as sector() of tools/radio_number.py
+        number = {'C', 'L', 'N', 'O', static_cast<uint8_t>(n), static_cast<uint8_t>(n >> 8), static_cast<uint8_t>(~n), static_cast<uint8_t>(~n >> 8)};
+    }
+
     // ---- power
     void power_on() {
         if (!pod.on()) pod_on();
         power_off();
-        for (auto& l : line) l.clear();
-        log.clear();
-        light = qr = ap = espnow = vibro = false;
+        shown.clear();
+        light = ap = espnow = vibro = false;
         tone = 0;
         to_esp.clear();
         cookie.clear();
         booted = w.now;
         esp_image = std::make_unique<Image>(esp_library);
-        const auto run = esp_image->get<void(EspBoard*, int)>("sim_esp_run");
-        esp.start(w.now, [this, run] { run(this, node); });
+        const auto run = esp_image->get<void(EspBoard*)>("sim_esp_run");
+        esp.start(w.now, [this, run] { run(this); });
         w.run(800);
     }
     void power_off() {
@@ -395,11 +399,16 @@ struct Radio : EspBoard {
         turns = steps;
         w.run(100);
     }
+    bool turn_to(const std::string& text) { // of the menu
+        for (int k = 0; k < 24 && !screen_has(text); ++k) turn(1);
+        return screen_has(text);
+    }
     void catch_up() { // a person waits until the screen has changed
         if (esp.now > w.now) w.run((esp.now - w.now) / 1000 + 1);
     }
     void enter_pin(const std::string& digits) { // the wheel starts at 0
-        if (qr || !light) press(&EspBoard::ok); // the first touch only closes the QR code or lights the screen
+        w.run(60); // the screen follows
+        if (screen_has("192.168.4.1") || !light) press(&EspBoard::ok); // the first touch only closes the QR code or lights the screen
         int at_digit = 0;
         for (char c : digits) {
             if (c - '0' != at_digit) turn(c - '0' - at_digit);
@@ -407,11 +416,7 @@ struct Radio : EspBoard {
             press(&EspBoard::ok);
         }
     }
-    bool screen_has(const std::string& text) const {
-        for (const auto& l : line) if (l.find(text) != std::string::npos) return true;
-        for (const auto& l : log) if (l.find(text) != std::string::npos) return true;
-        return false;
-    }
+    bool screen_has(const std::string& text) const { return shown.find(text) != std::string::npos; }
     // Status of the last message with this text, "" if there is none.
     std::string status_of(const std::string& text) {
         std::string found;
@@ -470,6 +475,11 @@ struct Radio : EspBoard {
             if (to_esp.size() < 1024) to_esp.push_back(b);
         }
         if (listening) esp.wake = std::min(esp.wake, std::max(w.now, esp.now));
+    }
+    // What the pod shows on the back: battery, texts on their way, new ones; 255 = unknown.
+    std::array<int, 3> rear() {
+        const unsigned x = pod_image->get<unsigned()>("sim_pod_rear")();
+        return {static_cast<int>(x & 255U), static_cast<int>(x >> 8 & 255U), static_cast<int>(x >> 16 & 255U)};
     }
     void give_pod(const std::vector<uint8_t>& bytes) {
         if (!pod.on()) return;
@@ -602,7 +612,6 @@ inline void World::print() const {
     std::printf("at %.3f s, loss %u %%\n", static_cast<double>(now) / 1e6, loss);
     for (const Radio* r : radios) {
         std::printf("radio %d (SF%d, light %d)\n", r->place, r->chip.sf, r->light);
-        for (const auto& l : r->line) std::printf("  | %s\n", l.c_str());
-        for (const auto& l : r->log) std::printf("  . %s\n", l.c_str());
+        std::printf("  | %s\n", r->shown.c_str());
     }
 }

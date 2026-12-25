@@ -59,12 +59,10 @@ class Guard {
 public:
     explicit Guard(bool lab_mode = true);
 
-    void set_lab_mode(bool lab_mode) { lab_mode_ = lab_mode; }
     bool lab_mode() const { return lab_mode_; }
 
     // Calibrates individual 0.01mm winding resistance fingerprint (supports 5 Ohm .. 20 kOhm).
     bool calibrate(int io0_mv, float die_temp_c);
-    void load_calibration(const Calibration& cal) { cal_ = cal; }
     const Calibration& calibration() const { return cal_; }
 
     // Computes expected IO0 millivolts at current ESP32-C6 die temperature using copper TCR.

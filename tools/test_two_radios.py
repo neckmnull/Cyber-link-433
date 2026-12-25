@@ -15,10 +15,10 @@ import tempfile
 import make_word_book
 
 ROOT = Path(__file__).resolve().parents[1]
-ESP_HEADERS = ("esp_err.h esp_event.h esp_netif.h esp_now.h esp_system.h esp_timer.h esp_wifi.h esp_http_server.h nvs.h "
+ESP_HEADERS = ("esp_err.h esp_event.h esp_netif.h esp_now.h esp_partition.h esp_system.h esp_timer.h esp_wifi.h esp_http_server.h nvs.h "
                "nvs_flash.h sdkconfig.h freertos/FreeRTOS.h freertos/semphr.h freertos/task.h").split()
 POD_HEADERS = ("main.h gpio.h i2c.h spi.h tim.h u8g2_hal.h usb_device.h sx126x.h sx126x_hal.h").split()
-MODULES = "stm32_protocol chat_protocol security_core radio_hal tamper_guard c6_peripherals qr_code".split()
+MODULES = "stm32_protocol chat_protocol security_core radio_hal tamper_guard c6_peripherals qr_code screen_view".split()
 SUFFIX = ".dll" if shutil.which("cmd.exe") else ".so"
 
 
@@ -34,19 +34,18 @@ def build(out, compiler="g++", root=ROOT):
     jobs, objects = [], []
     for name in MODULES:
         objects.append(str(out / f"{name}.o"))
-        jobs.append([*common, "-std=c++17", *position, "-include", str(sim / "sim_random.h"), "-I", str(src),
+        jobs.append([*common, "-std=c++20", *position, "-include", str(sim / "sim_random.h"), "-I", str(src),
                      "-c", str(src / f"{name}.cpp"), "-o", objects[-1]])
-    images = {"lab": ["-DCONFIG_STEALTHMESH_TAMPER_LAB_MODE=1"], "release": ["-DSTEALTHMESH_PROFILE_RELEASE=1"]}
+    images = {"lab": [], "release": ["-DSTEALTHMESH_PROFILE_RELEASE=1"]}
     for kind, flags in images.items():
-        jobs.append([*common, "-std=c++17", *position, "-DESP_PLATFORM=1", "-DCONFIG_STEALTHMESH_C6_ENABLE_STM32_TRANSPORT=1",
-                     *flags, "-I", str(out / "esp"), "-I", str(sim), "-I", str(src), "-I", str(root / "firmware/config"),
+        jobs.append([*common, "-std=c++20", *position, "-DESP_PLATFORM=1", *flags, "-I", str(out / "esp"), "-I", str(sim), "-I", str(src), "-I", str(root / "firmware/config"),
                      "-c", str(sim / "esp_image.cpp"), "-o", str(out / f"esp-{kind}.o")])
     pod = str(out / f"pod{SUFFIX}")
     jobs.append([*common, "-x", "c", "-std=gnu11", "-Wall", "-fexceptions", *position, "-shared", "-I", str(out / "pod"),
                  "-I", str(sim), "-I", str(root / "firmware/stm32"), "-I", str(root / "firmware/stm32/Core/Inc"),
                  str(sim / "pod_image.c"), "-o", pod])
     program = str(out / "two-radios-tests.exe")
-    jobs.append([*common, "-std=c++17", "-Wall", "-Wextra", "-Werror", *([] if SUFFIX == ".dll" else ["-pthread"]),
+    jobs.append([*common, "-std=c++20", "-Wall", "-Wextra", "-Werror", *([] if SUFFIX == ".dll" else ["-pthread"]),
                  "-I", str(ROOT / "firmware/src"), str(ROOT / "tests/two_radios_tests.cpp"), "-o", program, *([] if SUFFIX == ".dll" else ["-ldl"])])
     running = [subprocess.Popen(job) for job in jobs]
     if any([process.wait() for process in running]):

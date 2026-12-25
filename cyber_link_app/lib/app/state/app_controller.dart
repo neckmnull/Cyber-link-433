@@ -10,9 +10,11 @@ import '../../core/location.dart';
 import '../../core/storage/app_settings.dart';
 import '../../core/storage/settings_repository.dart';
 import '../../core/storage/user_profile_repository.dart';
+import '../../shared/models/avatar_style.dart';
 import '../../shared/models/message.dart';
 import '../../shared/models/trust.dart';
 import '../../shared/models/user_profile.dart';
+import '../../shared/widgets/ui_components.dart';
 
 /// Joins the radio, the local settings and the local profile for the UI.
 /// Radio state and commands are reached through [radio].
@@ -25,10 +27,13 @@ class AppController extends ChangeNotifier {
     UserProfileRepository? userProfileRepository,
   }) : _settingsRepository = settingsRepository ?? InMemorySettingsRepository(),
        _userProfileRepository =
-           userProfileRepository ?? InMemoryUserProfileRepository() {
+           userProfileRepository ?? InMemoryUserProfileRepository(),
+       _lastRadioEpoch = radio.epoch {
     radio.addListener(_onRadio);
     radio.onVerified = setVerifiedKey;
     radio.onIncoming = _notifyIncoming;
+    radio.onGroupIncoming = _notifyGroupIncoming;
+    radio.onSosIncoming = _notifySosIncoming;
     background?.setMethodCallHandler((call) async {
       if (call.method != 'poll' || !_running) return false;
       checkAutoLock();
@@ -59,6 +64,18 @@ class AppController extends ChangeNotifier {
   void _notifyIncoming() {
     if (_paused && _running && radio.session != SessionState.closed) {
       unawaited(_native('message'));
+    }
+  }
+
+  void _notifyGroupIncoming() {
+    if (_paused && _running && radio.session != SessionState.closed) {
+      unawaited(_native('group_message'));
+    }
+  }
+
+  void _notifySosIncoming() {
+    if (_paused && _running && radio.session != SessionState.closed) {
+      unawaited(_native('sos'));
     }
   }
 
@@ -121,12 +138,108 @@ class AppController extends ChangeNotifier {
   bool get sosActive => radio.node?.sos == true;
   PeerTrust get peerTrust => peerTrustOf(radio.node, _settings.verifiedKey);
 
+  bool _promptPeerName = false;
+  bool get shouldPromptPeerName =>
+      _promptPeerName && _friendNick == null; // a name has come over the radio
+
+  String? get _friendNick => switch (radio.node?.friend?.nick) {
+    final String nick when nick.isNotEmpty => nick,
+    _ => null,
+  };
+
+  /// As in a phone book: the name given here, else the nick of the friend.
+  String get peerName => _settings.peerName != AppSettings.nobody
+      ? _settings.peerName
+      : _friendNick ?? AppSettings.nobody;
+
+  /// The nick in the radio, which can be changed there too, else the local one.
+  String get myName => switch (radio.node?.nick) {
+    final String nick when nick.isNotEmpty => nick,
+    _ => profile.nickname,
+  };
+
+  bool consumePeerNamePrompt() {
+    if (!_promptPeerName) return false;
+    _promptPeerName = false;
+    notifyListeners();
+    return true;
+  }
+
   /// Null takes the "verified" mark back.
-  Future<void> setVerifiedKey(String? key) =>
-      updateSettings(_settings.copyWith(verifiedKey: () => key));
+  Future<void> setVerifiedKey(String? key) async {
+    final changedPeer =
+        key != null &&
+        _settings.verifiedKey != null &&
+        _settings.verifiedKey != key;
+    final saved = await updateSettings(
+      _settings.copyWith(
+        verifiedKey: () => key,
+        peerName: changedPeer ? AppSettings.nobody : null,
+      ),
+    );
+    if (saved && changedPeer) {
+      _promptPeerName = true;
+      notifyListeners();
+    }
+  }
 
   final List<FieldMark> _marks = <FieldMark>[];
   List<FieldMark> get marks => List.unmodifiable(_marks);
+
+  final Set<String> _starredIds = <String>{};
+  DateTime? _peerLastHeardAt;
+  int? _peerLastRxAge;
+  int _lastRadioEpoch;
+  int _sessionViewEpoch = 0;
+
+  /// Increments whenever the session locks, closes or wipes so UI search boxes
+  /// and transient filters drop their contents immediately.
+  int get sessionViewEpoch => _sessionViewEpoch;
+
+  bool starred(ChatMessage message) =>
+      radio.session == SessionState.active && _starredIds.contains(message.id);
+
+  List<ChatMessage> get starredMessages => radio.session != SessionState.active
+      ? const <ChatMessage>[]
+      : [
+          for (final m in radio.allMessages)
+            if (_starredIds.contains(m.id)) m,
+        ];
+
+  void toggleStar(ChatMessage message) {
+    if (radio.session != SessionState.active) return;
+    if (!_starredIds.remove(message.id)) {
+      _starredIds.add(message.id);
+    }
+    notifyListeners();
+  }
+
+  void deleteMessage(String id) {
+    _starredIds.remove(id);
+    radio.delete(id);
+  }
+
+  void clearChatHistory() {
+    _starredIds.clear();
+    radio.clearHistory();
+  }
+
+  /// Confirmed last-heard timestamp of the paired radio; null outside active session.
+  DateTime? get peerLastHeardAt =>
+      radio.session == SessionState.active ? _peerLastHeardAt : null;
+
+  String get peerLastContactLabel {
+    if (radio.session != SessionState.active) return 'нет данных';
+    final node = radio.node;
+    if (!radio.online || node == null || !node.e2ee) return 'нет данных';
+    final heardAt = _peerLastHeardAt;
+    final age = _peerLastRxAge;
+    if (heardAt == null || age == null) return 'Ещё не слышали';
+    final time = clockTime(heardAt.toLocal());
+    if (age < 120) return 'На связи · $time';
+    if (age < 3600) return 'Слышали ${age ~/ 60} мин назад · $time';
+    return 'Слышали ${age ~/ 3600} ч ${(age % 3600) ~/ 60} мин назад · $time';
+  }
 
   void _onRadio() {
     _syncService();
@@ -136,8 +249,38 @@ class AppController extends ChangeNotifier {
       _pendingSosState = null;
       sosError = null;
     }
+    final epochChanged = radio.epoch != _lastRadioEpoch;
+    // Favorites survive local app lock; clear only on session close or wipe.
+    if (radio.session == SessionState.closed || epochChanged) {
+      _lastRadioEpoch = radio.epoch;
+      _starredIds.clear();
+    }
     // Marks are places the user has been: they go with the conversation.
-    if (radio.session == SessionState.closed) _marks.clear();
+    if (radio.session == SessionState.closed) {
+      _marks.clear();
+      _promptPeerName = false;
+    }
+    if (radio.session != SessionState.active || epochChanged) {
+      _peerLastHeardAt = null;
+      _peerLastRxAge = null;
+      _sessionViewEpoch++;
+    }
+    if (radio.session == SessionState.active) {
+      final liveIds = {for (final m in radio.allMessages) m.id};
+      _starredIds.retainAll(liveIds);
+      final age = radio.online && radio.node?.e2ee == true
+          ? radio.node?.lastRxSeconds
+          : null;
+      if (age == null) {
+        _peerLastRxAge = null;
+        _peerLastHeardAt = null;
+      } else {
+        _peerLastRxAge = age;
+        _peerLastHeardAt = (radio.lastPoll ?? DateTime.now()).subtract(
+          Duration(seconds: age),
+        );
+      }
+    }
     notifyListeners();
   }
 
@@ -243,6 +386,8 @@ class AppController extends ChangeNotifier {
     background?.setMethodCallHandler(null);
     if (_running) unawaited(_native('stop'));
     radio.onIncoming = null;
+    radio.onGroupIncoming = null;
+    radio.onSosIncoming = null;
     stopTicker();
     radio.removeListener(_onRadio);
     super.dispose();
@@ -261,12 +406,12 @@ class AppController extends ChangeNotifier {
   }
 
   /// Sends the phone's position. Returns an explanation when it is unknown.
-  Future<String?> sendLocation() async {
+  Future<String?> sendLocation({bool group = false}) async {
     final epoch = radio.epoch;
     try {
       final point = await locate();
       if (radio.epoch != epoch) return 'Сеанс завершён, место не отправлено.';
-      radio.send(encodeGeo(point));
+      radio.send(encodeGeo(point), group: group);
       return null;
     } on LocationUnavailable catch (error) {
       return error.reason;
@@ -333,27 +478,33 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> setDefaultWallpaper(ChatWallpaper wallpaper) async {
-    await updateSettings(_settings.copyWith(defaultWallpaper: wallpaper));
+  Future<bool> setAvatarStyle(String key, AvatarStyle style) => updateSettings(
+    _settings.copyWith(
+      avatarStyles: Map.unmodifiable({..._settings.avatarStyles, key: style}),
+    ),
+  );
+
+  Future<bool> setDefaultWallpaper(ChatWallpaper wallpaper) {
+    return updateSettings(_settings.copyWith(defaultWallpaper: wallpaper));
   }
 
-  Future<void> setConversationWallpaper(
+  Future<bool> setConversationWallpaper(
     String conversationId,
     ChatWallpaper wallpaper,
-  ) async {
+  ) {
     final wallpapers = Map<String, ChatWallpaper>.from(
       _settings.conversationWallpapers,
     )..[conversationId] = wallpaper;
-    await updateSettings(
+    return updateSettings(
       _settings.copyWith(conversationWallpapers: wallpapers),
     );
   }
 
-  Future<void> resetConversationWallpaper(String conversationId) async {
+  Future<bool> resetConversationWallpaper(String conversationId) {
     final wallpapers = Map<String, ChatWallpaper>.from(
       _settings.conversationWallpapers,
     )..remove(conversationId);
-    await updateSettings(
+    return updateSettings(
       _settings.copyWith(conversationWallpapers: wallpapers),
     );
   }

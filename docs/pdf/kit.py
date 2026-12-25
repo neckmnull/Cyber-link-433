@@ -50,6 +50,7 @@ pre u{text-decoration:none;color:#50C8FF}pre s{text-decoration:none;color:#8C96A
 .lcd{background:#000;height:88mm;padding:2.2mm 1.9mm;font:500 7.1pt/1.52 JB;color:#EBEBEB;overflow:hidden;white-space:pre-wrap;word-break:break-word}
 .lcd p{margin:0;max-width:none}.lcd .a{color:#50C8FF}.lcd .g{color:#5ADC6E}.lcd .r{color:#FF5A50}.lcd .w{color:#FFC83C}.lcd .d{color:#8C96A0}
 .lcd hr{border:0;border-top:.2mm solid #333;margin:1mm 0}
+.shots{display:flex;gap:5mm;margin:1mm 0 3.5mm}.shots>div{flex:none}.shots .bez{padding:2.4mm 2.2mm 2.8mm;width:auto}.shots img{display:block;width:100%}
 .cap{font:500 7.6pt/1.4 JB;color:var(--mut);margin-top:2mm;width:58mm}
 .trust{display:grid;grid-template-columns:39mm 1fr 47mm;font-size:9.8pt;line-height:1.42;margin:1mm 0 3mm}
 .trust>*{padding:2.1mm 3mm 2.1mm 0;border-bottom:.25mm solid var(--line)}
@@ -61,6 +62,7 @@ pre u{text-decoration:none;color:#50C8FF}pre s{text-decoration:none;color:#8C96A
 svg text{font-family:JB;fill:currentColor}svg .t{font-family:Gol;font-weight:600}svg{display:block;margin:2mm 0 3.5mm;width:100%}
 .tag{font:600 6.8pt/1 JB;padding:.9mm 1.6mm;border:.3mm solid currentColor;white-space:nowrap;display:inline-block}
 .cover .body{top:0;bottom:0;left:16mm;right:0}
+.tight table{font-size:9.2pt;line-height:1.32}.tight td{padding:1.35mm 2.4mm 1.15mm 0}
 .box{display:inline-block;width:3.4mm;height:3.4mm;border:.35mm solid currentColor;vertical-align:-.5mm}
 '''
 
@@ -76,6 +78,13 @@ def lcd(lines, cap=''):
         out.append(f'<p class="{c}">{html.escape(t) or "&nbsp;"}</p>')
     cap = f'<div class="cap">{cap}</div>' if cap else ''
     return f'<div><div class="bez"><div class="lcd">{"".join(out)}</div></div>{cap}</div>'
+
+
+def shots(views, width=36):
+    """Pictures of tools/check_screen.py --views: what the firmware really draws. views: (name, caption)."""
+    return '<div class="shots">' + ''.join(
+        f'<div style="width:{width}mm"><div class="bez"><img src="assets/screen/{name}.png"></div><div class="cap" style="width:auto">{cap}</div></div>'
+        for name, cap in views) + '</div>'
 
 
 def table(head, rows, widths=None):

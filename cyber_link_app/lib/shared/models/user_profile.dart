@@ -1,3 +1,5 @@
+import 'initials.dart';
+
 /// Local user profile. Profiles are stored on the device only; there is no
 /// profile synchronization with another device or backend.
 enum ProfileVisibility { contacts, shared, hidden }
@@ -74,14 +76,7 @@ class UserProfile {
   /// Last update time; set when the profile is created.
   final DateTime updatedAt;
 
-  String get initials {
-    final parts = nickname.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty || parts.first.isEmpty) return '?';
-    return parts
-        .take(2)
-        .map((part) => part.isEmpty ? '?' : part.substring(0, 1))
-        .join();
-  }
+  String get initials => initialsFor(nickname);
 
   bool get hasAvatar => avatarPath != null && avatarPath!.isNotEmpty;
 

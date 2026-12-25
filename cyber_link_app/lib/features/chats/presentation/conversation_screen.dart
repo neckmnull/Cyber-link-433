@@ -3,11 +3,13 @@ import 'package:flutter/services.dart';
 
 import '../../../app/state/app_controller.dart';
 import '../../../core/backend/field_codec.dart';
+import '../../../core/backend/radio_backend.dart';
 import '../../../core/backend/wire_codec.dart';
 import '../../../shared/models/message.dart';
 import '../../../shared/models/trust.dart';
 import '../../contacts/presentation/contacts_screen.dart';
 import '../../field/presentation/field_tools.dart';
+import '../../groups/presentation/group_style.dart';
 import '../../../shared/widgets/connection_indicator.dart';
 import '../../../shared/widgets/sos.dart';
 import '../../../shared/widgets/ui_components.dart';
@@ -16,8 +18,15 @@ import 'emoji_picker_sheet.dart';
 import 'wallpaper_screen.dart';
 import 'widgets/message_bubble.dart';
 
-/// Key of the only conversation in the wallpaper settings.
+/// Keys of conversations in the wallpaper settings.
 const String kPeerConversationId = 'peer';
+const String kGroupConversationId = 'group';
+
+class ConversationScreenArgs {
+  const ConversationScreenArgs({this.group = false});
+
+  final bool group;
+}
 
 const List<String> _quickPhrases = <String>[
   'На связи',
@@ -36,7 +45,9 @@ const Map<int, String> _ttlOptions = <int, String>{
 };
 
 class ConversationScreen extends StatefulWidget {
-  const ConversationScreen({super.key});
+  const ConversationScreen({super.key, this.group = false});
+
+  final bool group;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -44,24 +55,86 @@ class ConversationScreen extends StatefulWidget {
 
 class _ConversationScreenState extends State<ConversationScreen> {
   final TextEditingController _composer = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
   final FocusNode _composerFocus = FocusNode();
   ChatMessage? _replyTo;
   int _ttlSeconds = 0;
+  bool _searching = false;
+  String _query = '';
+  DateTime? _day;
+  int? _viewEpoch;
+  bool _autoLoadedOlder = false;
+
+  String get _conversationId =>
+      widget.group ? kGroupConversationId : kPeerConversationId;
+
+  @override
+  void didUpdateWidget(covariant ConversationScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.group != widget.group) _autoLoadedOlder = false;
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final radio = AppControllerScope.of(context).radio;
-    if (radio.unreadCount == 0) return;
+    final controller = AppControllerScope.of(context);
+    final radio = controller.radio;
+    if (_viewEpoch != controller.sessionViewEpoch ||
+        radio.session != SessionState.active) {
+      _viewEpoch = controller.sessionViewEpoch;
+      _searching = false;
+      _query = '';
+      _day = null;
+      _searchController.clear();
+      _replyTo = null;
+      _autoLoadedOlder = false;
+    }
+    if (radio.session == SessionState.active &&
+        !_autoLoadedOlder &&
+        radio.messagesFor(group: widget.group).isEmpty &&
+        radio.hasOlder) {
+      _autoLoadedOlder = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final error = await radio.loadOlderFor(group: widget.group);
+        if (error != null && mounted) showAppSnackBar(context, error);
+      });
+    }
+    final unread = widget.group ? radio.groupUnreadCount : radio.unreadCount;
+    if (radio.session != SessionState.active || unread == 0) return;
     // Marking as read notifies listeners, which is not allowed during a build.
-    WidgetsBinding.instance.addPostFrameCallback((_) => radio.markRead());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => radio.markRead(group: widget.group),
+    );
   }
 
   @override
   void dispose() {
     _composer.dispose();
+    _searchController.dispose();
     _composerFocus.dispose();
     super.dispose();
+  }
+
+  Future<void> _chooseDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _day ?? now,
+      firstDate: DateTime(2020),
+      lastDate: now,
+    );
+    if (mounted && picked != null) setState(() => _day = picked);
+  }
+
+  bool _matchesSearch(ChatMessage m) {
+    if (!_searching) return true;
+    if (_day != null &&
+        (m.old || !DateUtils.isSameDay(m.createdAt.toLocal(), _day))) {
+      return false;
+    }
+    if (_query.isEmpty) return true;
+    return '${m.preview}\n${m.text}'.toLowerCase().contains(_query);
   }
 
   Future<void> _openEmojiPicker() async {
@@ -111,13 +184,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _send(String text) {
     if (text.trim().isEmpty) return;
     final radio = AppControllerScope.of(context).radio;
-    radio.send(text, replyTo: _replyTo, ttlSeconds: _ttlSeconds);
+    radio.send(
+      text,
+      replyTo: _replyTo,
+      ttlSeconds: _ttlSeconds,
+      group: widget.group,
+    );
     setState(() => _replyTo = null);
   }
 
   Future<void> _sendLocation() async {
     showAppSnackBar(context, 'Определяем координаты…');
-    final error = await AppControllerScope.of(context).sendLocation();
+    final error = await AppControllerScope.of(context)
+        .sendLocation(group: widget.group);
     if (error != null && mounted) showAppSnackBar(context, error);
   }
 
@@ -156,26 +235,40 @@ class _ConversationScreenState extends State<ConversationScreen> {
   );
 
   void _showMessageMenu(ChatMessage message) {
-    final radio = AppControllerScope.of(context).radio;
+    final controller = AppControllerScope.of(context);
+    final radio = controller.radio;
+    final isStarred = controller.starred(message);
+    final statusTitle = message.group
+        ? groupStatusDisplay(message).semantics
+        : message.status.label;
     _showSheet(
       (sheet) => [
         if (!message.incoming)
           ListTile(
-            title: Text(message.status.label),
+            title: Text(statusTitle),
             subtitle: Text(message.error ?? message.status.explanation),
           ),
         ListTile(
           dense: true,
           title: Text(
             [
+              if (message.incoming && message.who != null) 'От: ${message.who}',
               message.incoming ? 'Получено' : 'Создано',
               messageTime(message),
-              if (message.nodeId > 0) 'номер в рации ${message.nodeId}',
+              if (message.status != MessageStatus.queued &&
+                  message.error == null)
+                'номер в рации ${message.nodeId}',
               '${utf8Length(message.wire)} байт до шифрования',
             ].join(' · '),
           ),
         ),
-        if (message.status == MessageStatus.failed)
+        _action(
+          sheet,
+          isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
+          isStarred ? 'Убрать из избранного' : 'В избранное',
+          () => controller.toggleStar(message),
+        ),
+        if (!message.incoming && message.status.canRetry)
           _action(
             sheet,
             Icons.refresh,
@@ -200,7 +293,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           sheet,
           Icons.delete_outline,
           'Удалить из приложения',
-          () => radio.delete(message.id),
+          () => controller.deleteMessage(message.id),
           subtitle: message.status == MessageStatus.queued
               ? 'Сообщение не будет отправлено'
               : 'Удаление касается только этого телефона',
@@ -221,22 +314,27 @@ class _ConversationScreenState extends State<ConversationScreen> {
         sheet,
         Icons.where_to_vote_outlined,
         'Отметка о состоянии',
-        () => composeCheckIn(context),
+        () => composeCheckIn(context, group: widget.group),
         subtitle: 'В норме, в пути, на привале, нужна помощь',
       ),
       _action(
         sheet,
         Icons.medical_services_outlined,
         'Медкарта',
-        () => composeMedevac(context),
+        () => composeMedevac(context, group: widget.group),
         subtitle: 'Срочность, травма, сознание, координаты',
       ),
-      _action(sheet, Icons.poll_outlined, 'Опрос', () => composePoll(context)),
+      _action(
+        sheet,
+        Icons.poll_outlined,
+        'Опрос',
+        () => composePoll(context, group: widget.group),
+      ),
       _action(
         sheet,
         Icons.draw_outlined,
         'Рисунок',
-        () => composeSketch(context),
+        () => composeSketch(context, group: widget.group),
       ),
       _action(
         sheet,
@@ -261,10 +359,25 @@ class _ConversationScreenState extends State<ConversationScreen> {
     (sheet) => [
       _action(
         sheet,
-        Icons.badge_outlined,
-        'Имя собеседника',
-        () => renamePeer(context),
+        Icons.star_outline_rounded,
+        'Избранное',
+        () => Navigator.of(context).pushNamed('/favorites'),
       ),
+      if (widget.group) ...[
+        if (AppControllerScope.of(sheet).radio.node?.group != null)
+          _action(
+            sheet,
+            Icons.group_outlined,
+            'Участники',
+            () => Navigator.of(context).pushNamed('/groupMembers'),
+          ),
+      ] else
+        _action(
+          sheet,
+          Icons.badge_outlined,
+          'Имя собеседника',
+          () => renamePeer(context),
+        ),
       _action(
         sheet,
         Icons.timer_outlined,
@@ -278,17 +391,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
         'Фон чата',
         () => Navigator.of(context).pushNamed(
           '/wallpaper',
-          arguments: const WallpaperScreenArgs(
-            conversationId: kPeerConversationId,
-          ),
+          arguments: WallpaperScreenArgs(conversationId: _conversationId),
         ),
       ),
-      _action(
-        sheet,
-        Icons.key_outlined,
-        'Сопряжение',
-        () => Navigator.of(context).pushNamed('/pair'),
-      ),
+      if (!widget.group)
+        _action(
+          sheet,
+          Icons.key_outlined,
+          'Сопряжение',
+          () => Navigator.of(context).pushNamed('/pair'),
+        ),
     ],
   );
 
@@ -318,23 +430,72 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Widget build(BuildContext context) {
     final controller = AppControllerScope.of(context);
     final radio = controller.radio;
-    final messages = radio.messages;
+    if (radio.session != SessionState.active) {
+      return const Scaffold();
+    }
+    final group = radio.node?.group;
+    final allMessages = radio.messagesFor(group: widget.group);
+    final messages = _searching
+        ? allMessages.where(_matchesSearch).toList()
+        : allMessages;
     final theme = Theme.of(context);
+    final titleText = widget.group
+        ? (group == null ? 'Группа' : 'Группа ${group.name}')
+        : controller.peerName;
+    final subtitleText = widget.group
+        ? (!radio.online
+              ? 'Нет связи с рацией'
+              : group == null
+              ? 'Вы не в группе'
+              : 'Участников: ${group.members.length}')
+        : controller.peerLastHeardAt != null
+        ? controller.peerLastContactLabel
+        : linkStatusOf(radio).label;
+    final title = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          titleText,
+          style: theme.textTheme.titleMedium,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        Text(
+          subtitleText,
+          style: theme.textTheme.labelSmall,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              controller.settings.peerName,
-              style: theme.textTheme.titleLarge,
-              overflow: TextOverflow.ellipsis,
-            ),
-            Text(linkStatusOf(radio).label, style: theme.textTheme.labelMedium),
-          ],
-        ),
+        title: widget.group && group != null
+            ? InkWell(
+                onTap: () => Navigator.of(context).pushNamed('/groupMembers'),
+                child: title,
+              )
+            : title,
         actions: [
+          IconButton(
+            tooltip: _searching ? 'Закрыть поиск' : 'Поиск в переписке',
+            icon: Icon(_searching ? Icons.close : Icons.search),
+            onPressed: () => setState(() {
+              _searching = !_searching;
+              _day = null;
+              _query = '';
+              _searchController.clear();
+            }),
+          ),
+          if (widget.group && group != null)
+            LargeIconButton(
+              icon: Icons.group_outlined,
+              tooltip: 'Участники',
+              onPressed: () => Navigator.of(context).pushNamed('/groupMembers'),
+              largeTargets: controller.settings.largeTargets,
+            ),
           LargeIconButton(
             icon: Icons.more_vert,
             tooltip: 'Меню беседы',
@@ -345,101 +506,201 @@ class _ConversationScreenState extends State<ConversationScreen> {
       ),
       body: Column(
         children: [
-          const SosBanner(),
-          if (radio.node?.callsign case final callsign?
-              when callsign.isNotEmpty)
-            MaterialBanner(
-              leading: Icon(Icons.lock_open, color: theme.colorScheme.tertiary),
-              content: const Text(
-                'Открытый текст: сообщения может прочитать любой',
+          const RadioStatusBar(),
+          if (_searching)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        hintText: 'Найти сообщение',
+                        suffixText: '${messages.length}',
+                      ),
+                      onChanged: (v) =>
+                          setState(() => _query = v.trim().toLowerCase()),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Выбрать дату',
+                    icon: const Icon(Icons.calendar_today_outlined),
+                    onPressed: _chooseDate,
+                  ),
+                ],
               ),
-              actions: [
-                TextButton(
-                  onPressed: () async {
-                    final error = await radio.setCallsign('');
-                    if (error != null && context.mounted) {
-                      showAppSnackBar(context, error);
-                    }
-                  },
-                  child: const Text('Выключить'),
-                ),
-              ],
             ),
-          if (controller.peerTrust
-              case PeerTrust.unverified || PeerTrust.changed)
+          if (_searching && _day != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  InputChip(
+                    label: Text(
+                      MaterialLocalizations.of(context).formatMediumDate(_day!),
+                    ),
+                    onDeleted: () => setState(() => _day = null),
+                  ),
+                  Text(
+                    'Сообщения без времени не попадают',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          if (_searching && messages.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('Сообщений не найдено'),
+            ),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.35,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SosBanner(),
+                  if (!_searching &&
+                      (radio.node?.callsign?.isNotEmpty ?? false))
+                    MaterialBanner(
+                      leading: Icon(
+                        Icons.lock_open,
+                        color: theme.colorScheme.tertiary,
+                      ),
+                      content: const Text(
+                        'Открытый текст: сообщения может прочитать любой',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () async {
+                            final error = await radio.setCallsign('');
+                            if (error != null && context.mounted) {
+                              showAppSnackBar(context, error);
+                            }
+                          },
+                          child: const Text('Выключить'),
+                        ),
+                      ],
+                    ),
+                  if (!_searching &&
+                      !widget.group &&
+                      (controller.peerTrust == PeerTrust.unverified ||
+                          controller.peerTrust == PeerTrust.changed))
+                    MaterialBanner(
+                      leading: Icon(
+                        Icons.gpp_maybe_outlined,
+                        color: theme.colorScheme.tertiary,
+                      ),
+                      content: Text(
+                        controller.peerTrust == PeerTrust.changed
+                            ? 'Это не та рация, которую вы проверяли'
+                            : 'Собеседник не проверен: код не сверялся здесь',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.of(context).pushNamed('/contacts'),
+                          child: const Text('Подробнее'),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.group && group == null)
             MaterialBanner(
               leading: Icon(
-                Icons.gpp_maybe_outlined,
+                Icons.group_off_outlined,
                 color: theme.colorScheme.tertiary,
               ),
-              content: Text(
-                controller.peerTrust == PeerTrust.changed
-                    ? 'Это не та рация, которую вы проверяли'
-                    : 'Собеседник не проверен: код не сверялся здесь',
-              ),
+              content: const Text('Вы больше не в группе'),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(context).pushNamed('/contacts'),
-                  child: const Text('Подробнее'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('К чатам'),
                 ),
               ],
             ),
           Expanded(
             child: WallpaperBackground(
-              wallpaper: controller.settings.wallpaperFor(kPeerConversationId),
-              child: ListView.builder(
-                reverse: true,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                itemCount: messages.length + (radio.hasOlder ? 1 : 0),
-                itemBuilder: (context, index) {
-                  if (index == messages.length) {
-                    return Center(
-                      child: TextButton.icon(
-                        icon: const Icon(Icons.history),
-                        label: const Text('Показать раньше'),
-                        onPressed: () async {
-                          final error = await radio.loadOlder();
-                          if (error != null && context.mounted) {
-                            showAppSnackBar(context, error);
+              wallpaper: controller.settings.wallpaperFor(_conversationId),
+              child: messages.isEmpty && !_searching && radio.loadingOlder
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView.builder(
+                      reverse: true,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      itemCount:
+                          messages.length +
+                          (!_searching && (radio.hasOlder || radio.loadingOlder)
+                              ? 1
+                              : 0),
+                      itemBuilder: (context, index) {
+                        if (index == messages.length) {
+                          if (radio.loadingOlder) {
+                            return const Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Center(child: CircularProgressIndicator()),
+                            );
                           }
-                        },
-                      ),
-                    );
-                  }
-                  final message = messages[messages.length - 1 - index];
-                  return MessageBubble(
-                    message: message,
-                    onLongPress: () => _showMessageMenu(message),
-                    votes: message.field is Poll
-                        ? votesFor(message, messages)
-                        : null,
-                    onVote: message.field is Poll
-                        ? (option) => radio.send(
-                            '$kVotePrefix$option',
-                            replyTo: message,
-                          )
-                        : null,
+                          return Center(
+                            child: TextButton.icon(
+                              icon: const Icon(Icons.history),
+                              label: const Text('Показать раньше'),
+                              onPressed: () async {
+                                final error = await radio.loadOlder();
+                                if (error != null && context.mounted) {
+                                  showAppSnackBar(context, error);
+                                }
+                              },
+                            ),
+                          );
+                        }
+                        final message = messages[messages.length - 1 - index];
+                        return MessageBubble(
+                          message: message,
+                          starred: controller.starred(message),
+                          onLongPress: () => _showMessageMenu(message),
+                          votes: message.field is Poll
+                              ? votesFor(message, allMessages)
+                              : null,
+                          onVote: message.field is Poll
+                              ? (option) => radio.send(
+                                  '$kVotePrefix$option',
+                                  replyTo: message,
+                                  group: widget.group,
+                                )
+                              : null,
+                        );
+                      },
+                    ),
+            ),
+          ),
+          if (!_searching && _replyTo != null) _replyPreview(theme, _replyTo!),
+          if (!_searching)
+            SafeArea(
+              top: false,
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _composer,
+                builder: (context, value, _) {
+                  final empty = value.text.trim().isEmpty;
+                  final canCompose = !widget.group || group != null;
+                  return Column(
+                    children: [
+                      if (empty && canCompose) _phrases(),
+                      _composerRow(canSend: !empty && canCompose),
+                    ],
                   );
                 },
               ),
             ),
-          ),
-          if (_replyTo case final replyTo?) _replyPreview(theme, replyTo),
-          SafeArea(
-            top: false,
-            child: ValueListenableBuilder<TextEditingValue>(
-              valueListenable: _composer,
-              builder: (context, value, _) {
-                final empty = value.text.trim().isEmpty;
-                return Column(
-                  children: [
-                    if (empty) _phrases(),
-                    _composerRow(canSend: !empty),
-                  ],
-                );
-              },
-            ),
-          ),
         ],
       ),
     );
@@ -483,53 +744,65 @@ class _ConversationScreenState extends State<ConversationScreen> {
     ),
   );
 
-  Widget _composerRow({required bool canSend}) => Padding(
-    padding: const EdgeInsets.fromLTRB(4, 8, 12, 8),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        IconButton(
-          tooltip: 'Координаты и полевые инструменты',
-          icon: const Icon(Icons.add_circle_outline),
-          onPressed: _showAttachMenu,
-        ),
-        Expanded(
-          child: TextField(
-            controller: _composer,
-            focusNode: _composerFocus,
-            minLines: 1,
-            maxLines: 4,
-            decoration: InputDecoration(
-              hintText: _ttlSeconds == 0
-                  ? 'Сообщение'
-                  : 'Сообщение с автоудалением',
-              prefixIcon: IconButton(
-                tooltip: 'Вставить эмодзи',
-                onPressed: _openEmojiPicker,
-                icon: const Icon(Icons.emoji_emotions_outlined),
+  Widget _composerRow({required bool canSend}) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          IconButton.filledTonal(
+            tooltip: 'Координаты и полевые инструменты',
+            style: IconButton.styleFrom(
+              foregroundColor: colors.onSecondaryContainer,
+              backgroundColor: colors.secondaryContainer,
+              minimumSize: const Size(48, 48),
+            ),
+            icon: const Icon(Icons.add, size: 24),
+            onPressed: _showAttachMenu,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _composer,
+              focusNode: _composerFocus,
+              minLines: 1,
+              maxLines: 4,
+              decoration: InputDecoration(
+                hintText: _ttlSeconds == 0
+                    ? 'Сообщение'
+                    : 'Сообщение с автоудалением',
+                prefixIcon: IconButton(
+                  tooltip: 'Вставить эмодзи',
+                  onPressed: _openEmojiPicker,
+                  icon: const Icon(Icons.emoji_emotions_outlined),
+                ),
               ),
             ),
           ),
-        ),
-        const SizedBox(width: 8),
-        IconButton.filled(
-          tooltip: 'Отправить',
-          iconSize: 22,
-          style: IconButton.styleFrom(
-            // Otherwise the colour of the icon theme wins: black on black.
-            foregroundColor: Theme.of(context).colorScheme.onPrimary,
-            minimumSize: const Size(48, 48),
-            shape: const CircleBorder(),
+          const SizedBox(width: 8),
+          IconButton.filled(
+            tooltip: 'Отправить',
+            iconSize: 22,
+            style: IconButton.styleFrom(
+              // Otherwise the colour of the icon theme wins: black on black.
+              foregroundColor: colors.onPrimary,
+              backgroundColor: colors.primary,
+              minimumSize: const Size(48, 48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+            ),
+            icon: const Icon(Icons.send_rounded),
+            onPressed: !canSend
+                ? null
+                : () {
+                    _send(_composer.text);
+                    _composer.clear();
+                  },
           ),
-          icon: const Icon(Icons.send_rounded),
-          onPressed: !canSend
-              ? null
-              : () {
-                  _send(_composer.text);
-                  _composer.clear();
-                },
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }

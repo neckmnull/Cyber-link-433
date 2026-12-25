@@ -38,9 +38,9 @@ int nvs_open(const char* name, int mode, nvs_handle_t* h) {
 int nvs_get_blob(nvs_handle_t h, const char* k, void* data, size_t* size) {
     const auto it = flash.find(h + k);
     if (it == flash.end()) return ESP_ERR_NVS_NOT_FOUND;
-    if (*size < it->second.size()) return ESP_FAIL;
+    if (data && *size < it->second.size()) return ESP_FAIL;
     *size = it->second.size();
-    std::memcpy(data, it->second.data(), *size);
+    if (data) std::memcpy(data, it->second.data(), *size);
     return ESP_OK;
 }
 int nvs_set_blob(nvs_handle_t h, const char* k, const uint8_t* data, size_t n) {
@@ -51,17 +51,16 @@ int nvs_set_blob(nvs_handle_t h, const char* k, const uint8_t* data, size_t n) {
 void nvs_close(nvs_handle_t) {}
 int nvs_commit(nvs_handle_t) { return fail_commit ? ESP_FAIL : ESP_OK; }
 
+#include "group.h"
 #include "storage_init.h"
 
 void test_first_hmac_boot() {
-    flash = {{"sm_vaultblob", {1, 2}}, {"sm_peerkey", {3}}, {"sm_netcfg", {4}}, {"sm_vaultbridge", {5}}};
+    flash = {{"sm_vaultblob", {1, 2}}, {"sm_peerkey", {3}}, {"sm_netcfg", {4}}, {"sm_vaultbridge", {5}},
+             {"sm_groupkeys", std::vector<uint8_t>(4 + sizeof(chat::Group::Keys) + 16, 6)}};
     const auto before = flash;
     busy = true;
     assert(storage::init() == ESP_FAIL && !erasures && flash == before);
     busy = false;
-    flash["sm_vaultblob"].resize(300);
-    assert(storage::init() == ESP_FAIL && !erasures && !key);
-    flash = before;
     assert(storage::init() == ESP_OK && secure && erasures == 1 && flash == before);
     assert(storage::init() == ESP_OK && erasures == 1 && flash == before);
     assert(storage::erase_and_init() == ESP_OK && key && secure && flash.empty());

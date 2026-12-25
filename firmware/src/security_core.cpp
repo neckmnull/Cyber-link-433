@@ -453,11 +453,13 @@ void hmac_sha256(const uint8_t* key, size_t key_len, const uint8_t* data, size_t
     } else if (key_len > 0) {
         std::memcpy(k_pad, key, key_len);
     }
-    std::vector<uint8_t> inner(64 + data_len);
+    uint8_t small[64 + 64]; // the PIN goes this way 20 000 times
+    std::vector<uint8_t> large(data_len > 64 ? 64 + data_len : 0);
+    uint8_t* const inner = data_len > 64 ? large.data() : small;
     for (int i = 0; i < 64; ++i) inner[i] = static_cast<uint8_t>(k_pad[i] ^ 0x36U);
-    if (data_len > 0) std::memcpy(inner.data() + 64, data, data_len);
+    if (data_len > 0) std::memcpy(inner + 64, data, data_len);
     uint8_t inner_hash[32];
-    sha256(inner.data(), inner.size(), inner_hash);
+    sha256(inner, 64 + data_len, inner_hash);
 
     uint8_t outer[64 + 32];
     for (int i = 0; i < 64; ++i) outer[i] = static_cast<uint8_t>(k_pad[i] ^ 0x5CU);
@@ -465,6 +467,7 @@ void hmac_sha256(const uint8_t* key, size_t key_len, const uint8_t* data, size_t
     sha256(outer, sizeof(outer), out);
 
     secure_zero(k_pad, sizeof(k_pad));
+    secure_zero(small, sizeof(small));
     secure_zero(inner_hash, sizeof(inner_hash));
     secure_zero(outer, sizeof(outer));
 }
@@ -1081,6 +1084,12 @@ bool RatchetChannel::decrypt_ack(const std::vector<uint8_t>& in_payload, uint16_
 // ============================================================================
 // PairingSession (Commit-then-Reveal + 6-digit SAS + HS_FRAG / 32-bit SACK)
 // ============================================================================
+namespace {
+constexpr uint8_t no_side = 0; // before the keys are known nobody is "1" or "2"
+} // namespace
+
+uint8_t side_of(const Key32& own_pub, const Key32& peer_pub) { return own_pub < peer_pub ? 1 : 2; }
+
 PairingSession::~PairingSession() { reset(); }
 
 void AckCache::remember(const std::vector<uint8_t>& payload, uint16_t msg_id) {
@@ -1148,14 +1157,11 @@ std::vector<std::vector<uint8_t>> PairingSession::fragment_message(uint8_t msg_i
     return frags;
 }
 
-std::vector<std::vector<uint8_t>> PairingSession::start(uint8_t self_id, uint8_t peer_id,
-                                                        PairingMedium medium,
+std::vector<std::vector<uint8_t>> PairingSession::start(PairingMedium medium,
                                                         const Key32& self_static_priv,
                                                         const uint8_t entropy48[48],
                                                         size_t max_payload_bytes) {
     reset();
-    self_id_ = self_id;
-    peer_id_ = peer_id;
     medium_ = medium;
     max_payload_ = std::clamp<size_t>(max_payload_bytes, 32, 239);
     self_static_priv_ = self_static_priv;
@@ -1167,14 +1173,14 @@ std::vector<std::vector<uint8_t>> PairingSession::start(uint8_t self_id, uint8_t
 
     self_reveal_body_.resize(1 + 1 + 16 + 32 + 32);
     self_reveal_body_[0] = pair_msg_reveal;
-    self_reveal_body_[1] = self_id_;
+    self_reveal_body_[1] = no_side;
     std::memcpy(self_reveal_body_.data() + 2, self_nonce_.data(), 16);
     std::memcpy(self_reveal_body_.data() + 18, self_ephem_pub_.data(), 32);
     std::memcpy(self_reveal_body_.data() + 50, self_static_pub_.data(), 32);
 
     std::vector<uint8_t> commit_body(1 + 1 + 32);
     commit_body[0] = pair_msg_commit;
-    commit_body[1] = self_id_;
+    commit_body[1] = no_side;
     std::memcpy(commit_body.data() + 2, self_commit_.data(), 32);
     self_commit_body_ = commit_body;
 
@@ -1281,7 +1287,7 @@ void PairingSession::compute_transcript_and_sas() {
     uint8_t key_mat[32 + 32 + 32 + 5];
     const uint8_t ses_info[] = {'S', 'M', '-', 'S', 'E', 'S', '-', 'V', '1'};
     hkdf_sha256(transcript_.data(), 32, ikm, sizeof(ikm), ses_info, sizeof(ses_info), key_mat, sizeof(key_mat));
-    // Assign directional TX/RX chain keys deterministically by node_id order.
+    // The side tells which chain is for sending and which for receiving.
     if (self_first) {
         std::memcpy(derived_keys_.tx_chain.data(), key_mat, 32);
         std::memcpy(derived_keys_.rx_chain.data(), key_mat + 32, 32);
@@ -1302,10 +1308,11 @@ void PairingSession::compute_transcript_and_sas() {
 std::vector<std::vector<uint8_t>> PairingSession::handle_logical_message(const std::vector<uint8_t>& body) {
     if (body.size() < 2 || state_ == PairState::Idle || state_ == PairState::MitmDetected) return {};
     const uint8_t kind = body[0];
-    const uint8_t from = body[1];
-    if (from != peer_id_) return {};
+    // Only a finished exchange tells the sides apart; the confirmations of others are dropped here too.
+    if (body[1] != (kind == pair_msg_commit || kind == pair_msg_reveal ? no_side : peer_id_)) return {};
 
     if (kind == pair_msg_commit && body.size() == 34) {
+        if (constant_time_eq(self_commit_.data(), body.data() + 2, 32)) return {}; // our own, sent back
         if (!has_peer_commit_) {
             std::memcpy(peer_commit_.data(), body.data() + 2, 32);
             has_peer_commit_ = true;
@@ -1328,6 +1335,7 @@ std::vector<std::vector<uint8_t>> PairingSession::handle_logical_message(const s
         std::memcpy(nonce.data(), body.data() + 2, 16);
         std::memcpy(ephem.data(), body.data() + 18, 32);
         std::memcpy(stat.data(), body.data() + 50, 32);
+        if (ephem == self_ephem_pub_ || stat == self_static_pub_) return {}; // our own keys sent back
 
         uint8_t expected_commit[32];
         compute_commit(nonce, ephem, stat, expected_commit);
@@ -1335,12 +1343,13 @@ std::vector<std::vector<uint8_t>> PairingSession::handle_logical_message(const s
             state_ = PairState::MitmDetected;
             return {};
         }
-        if (ephem == self_ephem_pub_ || stat == self_static_pub_) return {}; // our own keys sent back
         peer_nonce_ = nonce;
         peer_ephem_pub_ = ephem;
         peer_static_pub_ = stat;
         peer_reveal_body_ = body;
         has_peer_reveal_ = true;
+        self_id_ = side_of(self_static_pub_, peer_static_pub_);
+        peer_id_ = 3 - self_id_;
         compute_transcript_and_sas();
         return {};
     }
@@ -1464,11 +1473,12 @@ void ResumeSession::stop() {
     secure_zero(&keys_, sizeof(keys_));
 }
 
-void ResumeSession::configure(uint8_t self_id, uint8_t peer_id, const Key32& self_static_priv,
-                              const Key32& peer_static_pub) {
+void ResumeSession::configure(const Key32& self_static_priv, const Key32& peer_static_pub) {
     clear();
-    self_id_ = self_id;
-    peer_id_ = peer_id;
+    Key32 self_static_pub{};
+    x25519_public_from_private(self_static_priv, self_static_pub);
+    self_id_ = side_of(self_static_pub, peer_static_pub);
+    peer_id_ = 3 - self_id_;
     static_priv_ = self_static_priv;
     peer_static_pub_ = peer_static_pub;
     Key32 ss{};

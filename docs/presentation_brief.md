@@ -384,7 +384,7 @@ P0 в проекте означает «блокирует выпуск». За�
 
 ### Завершающие элементы
 
-- QR-код на `https://github.com/neckmnull/StealthMesh`;
+- QR-код на `https://github.com/neckmnull/Cyber-link-433`;
 - короткая ссылка на репозиторий;
 - подпись: **«Код, документация и интерфейсный прототип»**;
 - приглашение к вопросам.
@@ -548,9 +548,6 @@ P0 в проекте означает «блокирует выпуск». За�
 - [`frontend_roadmap.md`](frontend_roadmap.md);
 - [`design/concept_guide.md`](design/concept_guide.md);
 - [`design/menu_requirements.md`](design/menu_requirements.md);
-- [`../frontend/mockups/index.html`](../frontend/mockups/index.html);
-- [`../frontend/mockups/styles.css`](../frontend/mockups/styles.css);
-- [`../frontend/mockups/app.js`](../frontend/mockups/app.js);
 - [`../firmware/src/main.cpp`](../firmware/src/main.cpp).
 
 При расхождении материалов приоритет имеют `PROJECT_STATUS.md` и фактическое состояние исходного кода.

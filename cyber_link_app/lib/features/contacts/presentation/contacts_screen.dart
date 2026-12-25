@@ -1,19 +1,25 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/state/app_controller.dart';
+import '../../../core/backend/radio_backend.dart';
+import '../../../core/storage/app_settings.dart';
 import '../../../shared/models/trust.dart';
 import '../../../shared/widgets/status_tone.dart';
 import '../../../shared/widgets/ui_components.dart';
+import '../../profiles/presentation/avatar_style_sheet.dart';
 
-Future<void> renamePeer(BuildContext context) async {
+Future<void> renamePeer(BuildContext context, {bool newPeer = false}) async {
   final controller = AppControllerScope.of(context);
   final name = await showDialog<String>(
     context: context,
-    builder: (context) => _RenameDialog(controller.settings.peerName),
+    builder: (context) => _RenameDialog(controller.peerName, newPeer: newPeer),
   );
-  if (name == null || name.trim().isEmpty) return;
+  if (name == null) return;
+  // Without an own name for the friend his nick is shown.
   await controller.updateSettings(
-    controller.settings.copyWith(peerName: name.trim()),
+    controller.settings.copyWith(
+      peerName: name.trim().isEmpty ? AppSettings.nobody : name.trim(),
+    ),
   );
 }
 
@@ -38,92 +44,180 @@ class ContactsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final controller = AppControllerScope.of(context);
+    if (controller.radio.session != SessionState.active) {
+      return const Scaffold();
+    }
     final node = controller.radio.node;
     final trust = controller.peerTrust;
     final theme = Theme.of(context);
-    final name = controller.settings.peerName;
+    final name = controller.peerName;
+    final peerAvatar = controller.settings.peerAvatar();
 
     return Scaffold(
       appBar: AppBar(title: const Text('Собеседник и ключ')),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
-          const SectionHeader('Эта рация'),
-          ListTile(
-            leading: const Icon(Icons.badge_outlined),
-            title: Text(node == null ? 'Нет данных' : 'Рация №${node.node}'),
-            subtitle: Text(
-              node == null || node.pod.isEmpty
-                  ? 'Радиомодуль: нет данных'
-                  : 'Радиомодуль: ${node.pod}',
-            ),
-          ),
-          const SectionHeader('Контакты'),
-          if (trust == PeerTrust.none)
-            ListTile(
-              leading: const Icon(Icons.person_add_alt_outlined),
-              title: const Text('Контактов нет'),
-              subtitle: const Text(
-                'Контакт появляется после сопряжения со второй рацией.',
+          SettingsGroup(
+            title: 'Эта рация',
+            rows: [
+              SettingsTile(
+                icon: Icons.badge_outlined,
+                title: node == null ? 'Нет данных' : 'Рация ${node.name}',
+                subtitle: node == null || node.pod.isEmpty
+                    ? 'Радиомодуль: нет данных'
+                    : 'Радиомодуль: ${node.pod}',
+                trailing: const SizedBox.shrink(),
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).pushNamed('/pair'),
+              if (node?.nick != null)
+                SettingsTile(
+                  icon: Icons.person_search_outlined,
+                  title: 'Найти рацию по номеру',
+                  subtitle: 'По радио, рядом и через другие рации',
+                  onTap: () => Navigator.of(context).pushNamed('/find'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (trust == PeerTrust.none)
+            SettingsGroup(
+              title: 'Контакты',
+              rows: [
+                SettingsTile(
+                  icon: Icons.person_add_alt_outlined,
+                  title: 'Контактов нет',
+                  subtitle:
+                      'Контакт появляется после сопряжения со второй рацией.',
+                  onTap: () => Navigator.of(context).pushNamed('/pair'),
+                ),
+              ],
             )
           else ...[
-            ListTile(
-              leading: Avatar(initials: initialsOf(name)),
-              title: Text(name),
-              subtitle: Text(
-                node!.peerKey.isEmpty
-                    ? 'Отпечаток ключа неизвестен'
-                    : 'Ключ ${node.peerKey}',
+            const SectionHeader('Контакты'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 12,
+                  children: [
+                    Row(
+                      spacing: 12,
+                      children: [
+                        Avatar(
+                          initials: initialsOf(name),
+                          style: peerAvatar,
+                          size: 56,
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 4,
+                            children: [
+                              Text(name, style: theme.textTheme.titleLarge),
+                              if (node?.friend case final friend?
+                                  when friend.id.isNotEmpty ||
+                                      friend.nick.isNotEmpty &&
+                                          friend.nick != name)
+                                Text(
+                                  [
+                                    if (friend.nick.isNotEmpty &&
+                                        friend.nick != name)
+                                      'ник ${friend.nick}',
+                                    if (friend.id.isNotEmpty) 'ID ${friend.id}',
+                                  ].join(' · '),
+                                ),
+                              Text(
+                                node!.peerKey.isEmpty
+                                    ? 'Отпечаток ключа неизвестен'
+                                    : 'Ключ ${node.peerKey}',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              Text(
+                                'Последняя связь: ${controller.peerLastContactLabel}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        StatusChip(
+                          label: trust.label,
+                          tone: trust == PeerTrust.verified
+                              ? StatusTone.success
+                              : StatusTone.warning,
+                          icon: trust == PeerTrust.verified
+                              ? Icons.verified_user_outlined
+                              : Icons.gpp_maybe_outlined,
+                        ),
+                        TextButton(
+                          onPressed: () => editAvatarStyle(
+                            context,
+                            storageKey: 'contact:peer',
+                            initials: initialsOf(name),
+                            current: peerAvatar,
+                          ),
+                          child: const Text('Настроить аватар'),
+                        ),
+                      ],
+                    ),
+                    Text(trust.explanation),
+                  ],
+                ),
               ),
-              trailing: StatusChip(
-                label: trust.label,
-                tone: trust == PeerTrust.verified
-                    ? StatusTone.success
-                    : StatusTone.warning,
-                icon: trust == PeerTrust.verified
-                    ? Icons.verified_user_outlined
-                    : Icons.gpp_maybe_outlined,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Text(trust.explanation),
             ),
             const SizedBox(height: 8),
-            ListTile(
-              leading: const Icon(Icons.chat_bubble_outline),
-              title: const Text('Открыть переписку'),
-              onTap: () => Navigator.of(context).pushNamed('/conversation'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Изменить имя'),
-              onTap: () => renamePeer(context),
-            ),
-            ListTile(
-              leading: const Icon(Icons.pin_outlined),
-              title: Text(
-                trust == PeerTrust.verified
-                    ? 'Сверить код заново'
-                    : 'Сверить код проверки',
-              ),
-              subtitle: const Text(
-                'Повторное сопряжение со сверкой шести цифр',
-              ),
-              onTap: () => Navigator.of(context).pushNamed('/pair'),
-            ),
-            if (trust == PeerTrust.verified)
-              ListTile(
-                leading: Icon(
-                  Icons.remove_moderator_outlined,
-                  color: theme.colorScheme.error,
+            SettingsGroup(
+              rows: [
+                SettingsTile(
+                  icon: Icons.chat_bubble_outline,
+                  title: 'Открыть переписку',
+                  onTap: () => Navigator.of(context).pushNamed('/conversation'),
                 ),
-                title: const Text('Снять отметку «Проверен»'),
-                onTap: () => _revoke(context, controller),
-              ),
+                SettingsTile(
+                  icon: Icons.edit_outlined,
+                  title: 'Изменить имя',
+                  onTap: () => renamePeer(context),
+                ),
+                SettingsTile(
+                  icon: Icons.pin_outlined,
+                  title: trust == PeerTrust.verified
+                      ? 'Сверить код заново'
+                      : 'Сверить код проверки',
+                  subtitle: 'Повторное сопряжение со сверкой шести цифр',
+                  onTap: () => Navigator.of(context).pushNamed('/pair'),
+                ),
+                if (trust == PeerTrust.verified)
+                  ListTile(
+                    minTileHeight: 60,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 6,
+                    ),
+                    leading: CircleAvatar(
+                      backgroundColor: theme.colorScheme.errorContainer,
+                      foregroundColor: theme.colorScheme.onErrorContainer,
+                      child: const Icon(
+                        Icons.remove_moderator_outlined,
+                        size: 22,
+                      ),
+                    ),
+                    title: const Text('Снять отметку «Проверен»'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _revoke(context, controller),
+                  ),
+              ],
+            ),
           ],
         ],
       ),
@@ -132,9 +226,10 @@ class ContactsScreen extends StatelessWidget {
 }
 
 class _RenameDialog extends StatefulWidget {
-  const _RenameDialog(this.initial);
+  const _RenameDialog(this.initial, {this.newPeer = false});
 
   final String initial;
+  final bool newPeer;
 
   @override
   State<_RenameDialog> createState() => _RenameDialogState();
@@ -142,7 +237,7 @@ class _RenameDialog extends StatefulWidget {
 
 class _RenameDialogState extends State<_RenameDialog> {
   late final TextEditingController _name = TextEditingController(
-    text: widget.initial,
+    text: widget.newPeer ? '' : widget.initial,
   );
 
   @override
@@ -153,13 +248,17 @@ class _RenameDialogState extends State<_RenameDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Имя собеседника'),
+    scrollable: true,
+    title: Text(widget.newPeer ? 'Имя нового собеседника' : 'Имя собеседника'),
     content: TextField(
       controller: _name,
       autofocus: true,
       maxLength: 40,
-      decoration: const InputDecoration(
-        helperText: 'Хранится только в этом телефоне',
+      decoration: InputDecoration(
+        hintText: widget.newPeer ? 'Собеседник' : null,
+        helperText: widget.newPeer
+            ? 'Сверен ключ новой рации. Имя хранится только в этом телефоне.'
+            : 'Хранится только в этом телефоне',
       ),
     ),
     actions: [

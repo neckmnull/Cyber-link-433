@@ -1,3 +1,5 @@
+import '../../shared/models/avatar_style.dart';
+
 enum AppThemeMode { system, light, dark }
 
 enum ListDensity { comfortable, compact }
@@ -6,15 +8,15 @@ enum AutoLock { immediately, seconds30, minute1, minutes5, manual }
 
 enum AppFontFamily { robotoFlex, manrope, lora }
 
-enum AppPalette { ocean, blackWhite }
+enum AppPalette { ocean, blackWhite, sirius, violet, forest, nightVision }
 
 /// Accent option for the Black & White palette. The orange value is the
 /// vivid accent color shared by the app icon reference.
-enum AppBlackWhiteAccent { none, orange }
+enum AppBlackWhiteAccent { none, orange, yellow, red, emerald, darkPurple }
 
 const int kBlackWhiteAccentOrange = 0xFFFD6A01;
 
-enum WallpaperKind { solid, gradient, pattern, photo }
+enum WallpaperKind { solid, gradient, expressive, photo }
 
 extension AppThemeModeX on AppThemeMode {
   String get label => switch (this) {
@@ -73,11 +75,10 @@ extension AppPaletteX on AppPalette {
   String get label => switch (this) {
     AppPalette.ocean => 'Океан',
     AppPalette.blackWhite => 'Чёрный и белый',
-  };
-
-  String get shortLabel => switch (this) {
-    AppPalette.ocean => 'Океан',
-    AppPalette.blackWhite => 'Чёрный и белый',
+    AppPalette.sirius => 'Сириус Циан',
+    AppPalette.violet => 'Material Violet',
+    AppPalette.forest => 'Полевой лес',
+    AppPalette.nightVision => 'Ночной ПНВ',
   };
 }
 
@@ -85,6 +86,19 @@ extension AppBlackWhiteAccentX on AppBlackWhiteAccent {
   String get label => switch (this) {
     AppBlackWhiteAccent.none => 'Без акцента',
     AppBlackWhiteAccent.orange => 'Оранжевый акцент',
+    AppBlackWhiteAccent.yellow => 'Жёлтый',
+    AppBlackWhiteAccent.red => 'Красный',
+    AppBlackWhiteAccent.emerald => 'Изумрудный',
+    AppBlackWhiteAccent.darkPurple => 'Тёмно-фиолетовый',
+  };
+
+  int? get hex => switch (this) {
+    AppBlackWhiteAccent.none => null,
+    AppBlackWhiteAccent.orange => kBlackWhiteAccentOrange,
+    AppBlackWhiteAccent.yellow => 0xFFE3D473,
+    AppBlackWhiteAccent.red => 0xFFD72E2E,
+    AppBlackWhiteAccent.emerald => 0xFF0E5047,
+    AppBlackWhiteAccent.darkPurple => 0xFF22153C,
   };
 }
 
@@ -95,7 +109,6 @@ class ChatWallpaper {
     required this.id,
     required this.kind,
     this.colors = const <int>[0xFFF3E8FF],
-    this.pattern = 'dots',
     this.photoPath,
   });
 
@@ -103,13 +116,11 @@ class ChatWallpaper {
     : id = 'default',
       kind = WallpaperKind.solid,
       colors = const <int>[0xFFF3E8FF],
-      pattern = 'dots',
       photoPath = null;
 
   final String id;
   final WallpaperKind kind;
   final List<int> colors;
-  final String pattern;
   final String? photoPath;
 
   bool get isDefault => id == 'default';
@@ -118,13 +129,13 @@ class ChatWallpaper {
     'id': id,
     'kind': kind.name,
     'colors': colors,
-    'pattern': pattern,
     'photoPath': photoPath,
   };
 
   factory ChatWallpaper.fromJson(Object? source) {
     if (source is! Map) return const ChatWallpaper.defaultWallpaper();
     final map = Map<String, Object?>.from(source);
+    // Older pattern wallpapers retain their base color as a solid wallpaper.
     final kind = WallpaperKind.values.firstWhere(
       (value) => value.name == map['kind'],
       orElse: () => WallpaperKind.solid,
@@ -139,7 +150,6 @@ class ChatWallpaper {
       id: map['id'] is String ? map['id']! as String : 'default',
       kind: kind,
       colors: colors.isEmpty ? const <int>[0xFFF3E8FF] : colors,
-      pattern: map['pattern'] is String ? map['pattern']! as String : 'dots',
       photoPath: map['photoPath'] is String
           ? map['photoPath']! as String
           : null,
@@ -159,10 +169,13 @@ class AppSettings {
     this.notifications = false,
     this.autoLock = AutoLock.minute1,
     this.highContrast = false,
+    this.pureBlackDark = false,
+    this.reducedMotion = false,
     this.defaultWallpaper = const ChatWallpaper.defaultWallpaper(),
     this.conversationWallpapers = const <String, ChatWallpaper>{},
+    this.avatarStyles = const <String, AvatarStyle>{},
     this.recentEmojis = const <String>[],
-    this.peerName = 'Собеседник',
+    this.peerName = nobody,
     this.verifiedKey,
   });
 
@@ -176,15 +189,25 @@ class AppSettings {
   final bool notifications;
   final AutoLock autoLock;
   final bool highContrast;
+  final bool pureBlackDark;
+  final bool reducedMotion;
   final ChatWallpaper defaultWallpaper;
   final Map<String, ChatWallpaper> conversationWallpapers;
+  final Map<String, AvatarStyle> avatarStyles;
   final List<String> recentEmojis;
 
   /// Local name of the person holding the paired radio; never sent on air.
+  /// Set by the owner of the phone; [nobody]: the nick of the friend is shown.
   final String peerName;
+  static const nobody = 'Собеседник';
 
   /// Fingerprint of the radio key confirmed on this phone. Not a secret.
   final String? verifiedKey;
+
+  AvatarStyle profileAvatar() => avatarStyles['profile'] ?? const AvatarStyle();
+
+  AvatarStyle peerAvatar() =>
+      avatarStyles['contact:peer'] ?? const AvatarStyle();
 
   ChatWallpaper wallpaperFor(String conversationId) =>
       conversationWallpapers[conversationId] ?? defaultWallpaper;
@@ -200,9 +223,14 @@ class AppSettings {
     'notifications': notifications,
     'autoLock': autoLock.name,
     'highContrast': highContrast,
+    'pureBlackDark': pureBlackDark,
+    'reducedMotion': reducedMotion,
     'defaultWallpaper': defaultWallpaper.toJson(),
     'conversationWallpapers': conversationWallpapers.map(
       (key, value) => MapEntry<String, Object?>(key, value.toJson()),
+    ),
+    'avatarStyles': avatarStyles.map(
+      (key, style) => MapEntry(key, style.toJson()),
     ),
     'recentEmojis': recentEmojis,
     'peerName': peerName,
@@ -225,14 +253,20 @@ class AppSettings {
         }
       }
     }
+    final rawAvatars = map['avatarStyles'];
     final scale = map['textScale'];
+    final storedPalette = map['palette'];
     return AppSettings(
       themeMode: enumValue(
         AppThemeMode.values,
         map['themeMode'],
         AppThemeMode.system,
       ),
-      palette: enumValue(AppPalette.values, map['palette'], AppPalette.ocean),
+      palette: switch (storedPalette) {
+        'materialYou' => AppPalette.sirius,
+        'monoOrange' => AppPalette.blackWhite,
+        _ => enumValue(AppPalette.values, storedPalette, AppPalette.ocean),
+      },
       textScale: scale is num ? scale.toDouble().clamp(0.8, 1.6) : 1.0,
       density: enumValue(
         ListDensity.values,
@@ -244,11 +278,13 @@ class AppSettings {
         map['fontFamily'],
         AppFontFamily.robotoFlex,
       ),
-      blackWhiteAccent: enumValue(
-        AppBlackWhiteAccent.values,
-        map['blackWhiteAccent'],
-        AppBlackWhiteAccent.none,
-      ),
+      blackWhiteAccent: storedPalette == 'monoOrange'
+          ? AppBlackWhiteAccent.orange
+          : enumValue(
+              AppBlackWhiteAccent.values,
+              map['blackWhiteAccent'],
+              AppBlackWhiteAccent.none,
+            ),
       largeTargets: map['largeTargets'] is bool
           ? map['largeTargets']! as bool
           : false,
@@ -257,8 +293,17 @@ class AppSettings {
       highContrast: map['highContrast'] is bool
           ? map['highContrast']! as bool
           : false,
+      pureBlackDark: map['pureBlackDark'] == true,
+      reducedMotion: map['reducedMotion'] == true,
       defaultWallpaper: ChatWallpaper.fromJson(map['defaultWallpaper']),
       conversationWallpapers: wallpapers,
+      avatarStyles: rawAvatars is Map
+          ? Map.unmodifiable({
+              for (final entry in rawAvatars.entries)
+                if (entry.key is String)
+                  entry.key as String: AvatarStyle.fromJson(entry.value),
+            })
+          : const <String, AvatarStyle>{},
       recentEmojis: map['recentEmojis'] is List
           ? (map['recentEmojis'] as List).whereType<String>().take(24).toList()
           : const <String>[],
@@ -282,8 +327,11 @@ class AppSettings {
     bool? notifications,
     AutoLock? autoLock,
     bool? highContrast,
+    bool? pureBlackDark,
+    bool? reducedMotion,
     ChatWallpaper? defaultWallpaper,
     Map<String, ChatWallpaper>? conversationWallpapers,
+    Map<String, AvatarStyle>? avatarStyles,
     List<String>? recentEmojis,
     String? peerName,
     String? Function()? verifiedKey,
@@ -299,9 +347,12 @@ class AppSettings {
       notifications: notifications ?? this.notifications,
       autoLock: autoLock ?? this.autoLock,
       highContrast: highContrast ?? this.highContrast,
+      pureBlackDark: pureBlackDark ?? this.pureBlackDark,
+      reducedMotion: reducedMotion ?? this.reducedMotion,
       defaultWallpaper: defaultWallpaper ?? this.defaultWallpaper,
       conversationWallpapers:
           conversationWallpapers ?? this.conversationWallpapers,
+      avatarStyles: avatarStyles ?? this.avatarStyles,
       recentEmojis: recentEmojis ?? this.recentEmojis,
       peerName: peerName ?? this.peerName,
       verifiedKey: verifiedKey == null ? this.verifiedKey : verifiedKey(),
