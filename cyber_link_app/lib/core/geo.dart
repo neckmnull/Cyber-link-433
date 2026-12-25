@@ -30,7 +30,11 @@ String compassPoint(double bearing) {
 
 String formatDistance(double meters) => meters < 1000
     ? '${meters.round()} м'
-    : '${(meters / 1000).toStringAsFixed(meters < 10000 ? 2 : 1)} км';
+    : '${decimal(meters / 1000, meters < 10000 ? 2 : 1)} км';
+
+/// As it is written in Russian: a comma and a real minus.
+String decimal(double value, [int digits = 1]) =>
+    value.toStringAsFixed(digits).replaceAll('.', ',').replaceAll('-', '−');
 
 String _xml(String text) => text
     .replaceAll('&', '&amp;')

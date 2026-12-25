@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../../app/theme/app_theme.dart';
+import '../../../../core/backend/field_codec.dart';
 import '../../../../shared/models/message.dart';
 import '../../../field/presentation/field_tools.dart';
+import '../../../field/presentation/route_message.dart';
 import '../../../groups/presentation/group_style.dart';
 import '../../../../shared/widgets/ui_components.dart';
 
@@ -125,7 +127,9 @@ class MessageBubble extends StatelessWidget {
                             color: textColor,
                           ),
                         ),
-                      if (message.field case final field?)
+                      if (message.field is RouteNote)
+                        RouteMessage(message: message, textColor: textColor)
+                      else if (message.field case final field?)
                         FieldCard(
                           payload: field,
                           textColor: textColor,

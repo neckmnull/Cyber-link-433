@@ -42,6 +42,7 @@ dependencies:
   path_provider: ^2.1.6
   web: ^1.1.2
   geolocator: ^14.2.0
+  qr: ^3.0.3
 
 dev_dependencies:
   flutter_test:
@@ -90,6 +91,7 @@ flutter:
   assets:
     - assets/brand/device_radio.png
     - assets/brand/cyber_link_icon.png
+    - assets/terrain/sirius_srtm.bin
 
   # To add assets to your application, add an assets section, like this:
   # assets:

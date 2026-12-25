@@ -171,6 +171,8 @@ class AppSettings {
     this.highContrast = false,
     this.pureBlackDark = false,
     this.reducedMotion = false,
+    this.advanced = false,
+    this.groupOnTop = false,
     this.defaultWallpaper = const ChatWallpaper.defaultWallpaper(),
     this.conversationWallpapers = const <String, ChatWallpaper>{},
     this.avatarStyles = const <String, AvatarStyle>{},
@@ -191,6 +193,12 @@ class AppSettings {
   final bool highContrast;
   final bool pureBlackDark;
   final bool reducedMotion;
+
+  /// Shows the laboratory of the radio, the terrain and the signal search.
+  final bool advanced;
+
+  /// The group is pinned above the talk with the friend.
+  final bool groupOnTop;
   final ChatWallpaper defaultWallpaper;
   final Map<String, ChatWallpaper> conversationWallpapers;
   final Map<String, AvatarStyle> avatarStyles;
@@ -225,6 +233,8 @@ class AppSettings {
     'highContrast': highContrast,
     'pureBlackDark': pureBlackDark,
     'reducedMotion': reducedMotion,
+    'advancedSettings': advanced,
+    'groupOnTop': groupOnTop,
     'defaultWallpaper': defaultWallpaper.toJson(),
     'conversationWallpapers': conversationWallpapers.map(
       (key, value) => MapEntry<String, Object?>(key, value.toJson()),
@@ -295,6 +305,8 @@ class AppSettings {
           : false,
       pureBlackDark: map['pureBlackDark'] == true,
       reducedMotion: map['reducedMotion'] == true,
+      advanced: map['advancedSettings'] == true,
+      groupOnTop: map['groupOnTop'] == true,
       defaultWallpaper: ChatWallpaper.fromJson(map['defaultWallpaper']),
       conversationWallpapers: wallpapers,
       avatarStyles: rawAvatars is Map
@@ -329,6 +341,8 @@ class AppSettings {
     bool? highContrast,
     bool? pureBlackDark,
     bool? reducedMotion,
+    bool? advanced,
+    bool? groupOnTop,
     ChatWallpaper? defaultWallpaper,
     Map<String, ChatWallpaper>? conversationWallpapers,
     Map<String, AvatarStyle>? avatarStyles,
@@ -349,6 +363,8 @@ class AppSettings {
       highContrast: highContrast ?? this.highContrast,
       pureBlackDark: pureBlackDark ?? this.pureBlackDark,
       reducedMotion: reducedMotion ?? this.reducedMotion,
+      advanced: advanced ?? this.advanced,
+      groupOnTop: groupOnTop ?? this.groupOnTop,
       defaultWallpaper: defaultWallpaper ?? this.defaultWallpaper,
       conversationWallpapers:
           conversationWallpapers ?? this.conversationWallpapers,

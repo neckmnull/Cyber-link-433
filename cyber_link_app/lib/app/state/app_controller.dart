@@ -3,10 +3,14 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/backend/demo_node_transport.dart';
+import '../../core/backend/field_codec.dart';
 import '../../core/backend/radio_backend.dart';
+import '../../core/backend/route_codec.dart';
 import '../../core/backend/wire_codec.dart';
 import '../../core/errors/app_error.dart';
 import '../../core/location.dart';
+import '../../core/phone.dart';
 import '../../core/storage/app_settings.dart';
 import '../../core/storage/settings_repository.dart';
 import '../../core/storage/user_profile_repository.dart';
@@ -16,6 +20,15 @@ import '../../shared/models/trust.dart';
 import '../../shared/models/user_profile.dart';
 import '../../shared/widgets/ui_components.dart';
 
+/// Where somebody was when their position came over the radio.
+typedef KnownPlace = ({
+  String name,
+  GeoPoint point,
+  DateTime time,
+  bool old,
+  bool sos,
+});
+
 /// Joins the radio, the local settings and the local profile for the UI.
 /// Radio state and commands are reached through [radio].
 class AppController extends ChangeNotifier {
@@ -23,6 +36,7 @@ class AppController extends ChangeNotifier {
     required this.radio,
     this.background,
     this.locate = currentPosition,
+    this.stand,
     SettingsRepository? settingsRepository,
     UserProfileRepository? userProfileRepository,
   }) : _settingsRepository = settingsRepository ?? InMemorySettingsRepository(),
@@ -44,6 +58,9 @@ class AppController extends ChangeNotifier {
   }
 
   final MethodChannel? background;
+
+  /// The pretend radio of the demo: the user can play the second side.
+  final DemoNodeTransport? stand;
   bool _running = false;
   bool _paused = false;
   bool _disposed = false;
@@ -61,13 +78,34 @@ class AppController extends ChangeNotifier {
     return updateSettings(_settings.copyWith(notifications: enabled));
   }
 
+  bool _autoSpeak = false;
+
+  /// Reads incoming messages aloud while the app is open.
+  bool get autoSpeak => _autoSpeak;
+
+  set autoSpeak(bool on) {
+    _autoSpeak = on;
+    if (!on) unawaited(stopSpeaking());
+    notifyListeners();
+  }
+
+  void _speakLast() {
+    if (!_autoSpeak || _paused || radio.session != SessionState.active) return;
+    final message = radio.allMessages.last;
+    speak('${message.who ?? ''} ${message.preview}').catchError((Object _) {
+      autoSpeak = false; // no Russian voice: the switch shows it
+    });
+  }
+
   void _notifyIncoming() {
+    _speakLast();
     if (_paused && _running && radio.session != SessionState.closed) {
       unawaited(_native('message'));
     }
   }
 
   void _notifyGroupIncoming() {
+    _speakLast();
     if (_paused && _running && radio.session != SessionState.closed) {
       unawaited(_native('group_message'));
     }
@@ -186,6 +224,116 @@ class AppController extends ChangeNotifier {
   final List<FieldMark> _marks = <FieldMark>[];
   List<FieldMark> get marks => List.unmodifiable(_marks);
 
+  final List<GeoPoint> _route = <GeoPoint>[];
+
+  /// The way drawn on the map.
+  List<GeoPoint> get route => List.unmodifiable(_route);
+
+  final Compass compass = Compass();
+  GeoPoint? _here;
+
+  /// Where the phone was when it was asked last.
+  GeoPoint? get here => _here;
+
+  /// Returns an explanation when the position is unknown.
+  Future<String?> findMe() async {
+    final epoch = radio.epoch;
+    try {
+      final point = await locate();
+      if (epoch != radio.epoch) return 'Сеанс завершён.';
+      _here = point;
+      notifyListeners();
+      unawaited(compass.correctFor(point));
+      return null;
+    } on LocationUnavailable catch (error) {
+      return error.reason;
+    }
+  }
+
+  /// The last position of everybody who has sent one, the newest first.
+  List<KnownPlace> get places {
+    final last = <String, KnownPlace>{};
+    for (final m in radio.allMessages) {
+      final point = m.geo;
+      if (!m.incoming || point == null) continue;
+      final name = m.who ?? (m.group ? 'Участник группы' : peerName);
+      last.remove(name);
+      last[name] = (
+        name: name,
+        point: point,
+        time: m.createdAt,
+        old: m.old,
+        sos: false,
+      );
+    }
+    return [
+      ...last.values.toList().reversed,
+      // Not encrypted: nobody knows who has really sent it.
+      if (radio.alerts.firstOrNull case final alert?)
+        if (parseWire(alert).geo case final point?)
+          (
+            name: 'SOS, не проверен',
+            point: point,
+            time: DateTime.now(),
+            old: true,
+            sos: true,
+          ),
+    ];
+  }
+
+  void placeMark(String kind, double lat, double lon, String caption) {
+    _marks.add(FieldMark(kind, lat, lon, 0, DateTime.now(), caption: caption));
+    if (_marks.length > 50) _marks.removeAt(0);
+    notifyListeners();
+  }
+
+  void extendRoute(GeoPoint point) {
+    if (_route.length == 200) return;
+    _route.add(point);
+    notifyListeners();
+  }
+
+  void shortenRoute() {
+    _route.removeLast();
+    notifyListeners();
+  }
+
+  void clearMap() {
+    _marks.clear();
+    _route.clear();
+    notifyListeners();
+  }
+
+  void openRoute(FieldRoute received) {
+    _marks
+      ..clear()
+      ..addAll(received.marks);
+    _route
+      ..clear()
+      ..addAll(received.points);
+    notifyListeners();
+  }
+
+  /// The texts that carry the map to the second phone. Throws
+  /// [FormatException] with an explanation.
+  List<String> routeTexts() => encodeRoute(
+    FieldRoute(points: _route, marks: _marks),
+    transfer: (DateTime.now().millisecondsSinceEpoch % 60466176).toRadixString(
+      36,
+    ),
+    budget: radio.textLimit,
+  );
+
+  /// The messages with the points of the route that [note] announces.
+  List<ChatMessage> routeParts(ChatMessage note) => switch (note.field) {
+    RouteNote(:final id) => [
+      for (final m in radio.messagesFor(group: note.group))
+        if (m.incoming == note.incoming && m.who == note.who)
+          if (m.field case final RoutePart part when part.id == id) m,
+    ],
+    _ => const [],
+  };
+
   final Set<String> _starredIds = <String>{};
   DateTime? _peerLastHeardAt;
   int? _peerLastRxAge;
@@ -216,6 +364,12 @@ class AppController extends ChangeNotifier {
 
   void deleteMessage(String id) {
     _starredIds.remove(id);
+    final message = radio.allMessages.where((m) => m.id == id).firstOrNull;
+    if (message?.field is RouteNote) {
+      for (final part in routeParts(message!)) {
+        radio.delete(part.id);
+      }
+    }
     radio.delete(id);
   }
 
@@ -258,9 +412,16 @@ class AppController extends ChangeNotifier {
     // Marks are places the user has been: they go with the conversation.
     if (radio.session == SessionState.closed) {
       _marks.clear();
+      _route.clear();
+      _here = null;
+      compass.forgetPlace();
       _promptPeerName = false;
     }
     if (radio.session != SessionState.active || epochChanged) {
+      if (_autoSpeak) {
+        _autoSpeak = false;
+        unawaited(stopSpeaking());
+      }
       _peerLastHeardAt = null;
       _peerLastRxAge = null;
       _sessionViewEpoch++;
@@ -389,6 +550,7 @@ class AppController extends ChangeNotifier {
     radio.onGroupIncoming = null;
     radio.onSosIncoming = null;
     stopTicker();
+    compass.dispose();
     radio.removeListener(_onRadio);
     super.dispose();
   }

@@ -5,10 +5,12 @@ import '../../../app/state/app_controller.dart';
 import '../../../core/backend/field_codec.dart';
 import '../../../core/backend/radio_backend.dart';
 import '../../../core/backend/wire_codec.dart';
+import '../../../core/phone.dart';
 import '../../../shared/models/message.dart';
 import '../../../shared/models/trust.dart';
 import '../../contacts/presentation/contacts_screen.dart';
 import '../../field/presentation/field_tools.dart';
+import '../../field/presentation/map_screen.dart';
 import '../../groups/presentation/group_style.dart';
 import '../../../shared/widgets/connection_indicator.dart';
 import '../../../shared/widgets/sos.dart';
@@ -39,7 +41,9 @@ const List<String> _quickPhrases = <String>[
 
 const Map<int, String> _ttlOptions = <int, String>{
   0: 'Не удалять',
+  30: 'Через 30 секунд',
   60: 'Через 1 минуту',
+  300: 'Через 5 минут',
   900: 'Через 15 минут',
   3600: 'Через 1 час',
 };
@@ -277,6 +281,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ),
         _action(
           sheet,
+          Icons.info_outline,
+          'Сведения о передаче',
+          () =>
+              Navigator.of(context)
+                  .pushNamed('/messageDetails', arguments: message.id),
+        ),
+        if (onAndroid)
+          _action(sheet, Icons.volume_up_outlined, 'Прочитать вслух', () async {
+            try {
+              await speak(message.preview);
+            } on PhoneRefused catch (error) {
+              if (mounted) showAppSnackBar(context, error.reason);
+            }
+          }),
+        _action(
+          sheet,
           Icons.copy_outlined,
           message.geo == null ? 'Копировать' : 'Копировать координаты',
           () => Clipboard.setData(
@@ -343,6 +363,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
         () => Navigator.of(context).pushNamed('/points'),
         subtitle: 'Метки, направление и расстояние, GPX',
       ),
+      _action(sheet, Icons.map_outlined, 'Маршрут с карты', () {
+        final controller = AppControllerScope.of(context);
+        if (controller.route.isEmpty && controller.marks.isEmpty) {
+          Navigator.of(context).pushNamed('/map');
+        } else {
+          sendMap(context, group: widget.group);
+        }
+      }, subtitle: 'Нарисовать или отправить метки и путь'),
       if (!AppControllerScope.of(sheet).sosActive &&
           !AppControllerScope.of(sheet).sosBusy)
         _action(
@@ -378,6 +406,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
           'Имя собеседника',
           () => renamePeer(context),
         ),
+      if (onAndroid)
+        SwitchListTile(
+          secondary: const Icon(Icons.volume_up_outlined),
+          title: const Text('Читать входящие вслух'),
+          subtitle: const Text('Пока приложение открыто'),
+          value: AppControllerScope.of(sheet).autoSpeak,
+          onChanged: (on) {
+            Navigator.of(sheet).pop();
+            _readAloud(on);
+          },
+        ),
       _action(
         sheet,
         Icons.timer_outlined,
@@ -403,6 +442,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
     ],
   );
+
+  Future<void> _readAloud(bool on) async {
+    final controller = AppControllerScope.of(context);
+    try {
+      if (on) await speak('Буду читать сообщения вслух');
+      controller.autoSpeak = on;
+    } on PhoneRefused catch (error) {
+      if (mounted) showAppSnackBar(context, error.reason);
+    }
+  }
 
   void _showTtlMenu() => _showSheet(
     (sheet) => [
@@ -435,9 +484,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
     final group = radio.node?.group;
     final allMessages = radio.messagesFor(group: widget.group);
-    final messages = _searching
-        ? allMessages.where(_matchesSearch).toList()
-        : allMessages;
+    // The parts of a route are shown as one message, by its header.
+    final parts = <String>{
+      for (final m in allMessages)
+        for (final part in controller.routeParts(m)) part.id,
+    };
+    final messages = [
+      for (final m in allMessages)
+        if (!parts.contains(m.id) && _matchesSearch(m)) m,
+    ];
     final theme = Theme.of(context);
     final titleText = widget.group
         ? (group == null ? 'Группа' : 'Группа ${group.name}')
@@ -567,6 +622,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const SosBanner(),
+                  if (!_searching && radio.holding)
+                    MaterialBanner(
+                      leading: const Icon(Icons.pause_circle_outline),
+                      content: const Text(
+                        'Отправка придержана, сообщения ждут в телефоне',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => radio.holding = false,
+                          child: const Text('Отправить'),
+                        ),
+                      ],
+                    ),
                   if (!_searching &&
                       (radio.node?.callsign?.isNotEmpty ?? false))
                     MaterialBanner(

@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val workers = Executors.newFixedThreadPool(3)
     private var permission: MethodChannel.Result? = null
+    private var phone: Phone? = null
     private val service by lazy { Intent(this, RadioService::class.java) }
     private val manager by lazy { getSystemService(NotificationManager::class.java) }
 
@@ -30,6 +31,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         val messenger = engine.dartExecutor.binaryMessenger
+        phone = Phone(this, messenger)
         RadioService.channel = MethodChannel(messenger, "cyberlink/background").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -127,7 +129,18 @@ class MainActivity : FlutterActivity() {
         if (code == 413) {
             permission?.success(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
             permission = null
-        } else super.onRequestPermissionsResult(code, permissions, results)
+        } else if (phone?.onPermission(code, results.firstOrNull() == PackageManager.PERMISSION_GRANTED) != true) {
+            super.onRequestPermissionsResult(code, permissions, results)
+        }
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        if (phone?.onResult(code, result, data) != true) super.onActivityResult(code, result, data)
+    }
+
+    override fun onPause() {
+        phone?.quiet()
+        super.onPause()
     }
 
     override fun onStop() {
@@ -144,6 +157,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         RadioService.channel = null
+        phone?.close()
         stopService(service)
         workers.shutdown()
         super.onDestroy()

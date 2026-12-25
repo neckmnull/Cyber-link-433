@@ -10,6 +10,7 @@ class ChatCard extends StatelessWidget {
     this.footer = const <Widget>[],
     this.unread = 0,
     required this.onTap,
+    this.onLongPress,
   });
 
   final Widget leading;
@@ -20,6 +21,7 @@ class ChatCard extends StatelessWidget {
   final List<Widget> footer;
   final int unread;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +65,7 @@ class ChatCard extends StatelessWidget {
           ),
           trailing: unread > 0 ? Badge(label: Text('$unread')) : null,
           onTap: onTap,
+          onLongPress: onLongPress,
         ),
       ),
     );

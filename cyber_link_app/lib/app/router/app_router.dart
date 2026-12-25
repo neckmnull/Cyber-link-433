@@ -2,11 +2,16 @@ import 'package:flutter/material.dart';
 
 import '../../features/chats/presentation/conversation_screen.dart';
 import '../../features/chats/presentation/favorites_screen.dart';
+import '../../features/chats/presentation/message_details_screen.dart';
 import '../../features/chats/presentation/wallpaper_screen.dart';
 import '../../features/contacts/presentation/contacts_screen.dart';
 import '../../features/contacts/presentation/find_screen.dart';
+import '../../features/device/presentation/phone_tools_screen.dart';
+import '../../features/device/presentation/radio_lab_screen.dart';
+import '../../features/field/presentation/map_screen.dart';
 import '../../features/field/presentation/points_screen.dart';
 import '../../features/groups/presentation/group_members_screen.dart';
+import '../../features/network/presentation/network_screen.dart';
 import '../../features/pairing/presentation/pairing_screen.dart';
 import '../../features/profiles/presentation/edit_own_profile_screen.dart';
 import '../../features/profiles/presentation/own_profile_screen.dart';
@@ -32,6 +37,11 @@ class AppRouter {
         '/contacts' => const ContactsScreen(),
         '/find' => FindScreen(number: args as String?),
         '/points' => const PointsScreen(),
+        '/map' => const MapScreen(),
+        '/network' => const NetworkScreen(),
+        '/radioLab' => const RadioLabScreen(),
+        '/phoneTool' => PhoneToolScreen(tool: args! as PhoneTool),
+        '/messageDetails' => MessageDetailsScreen(id: args! as String),
         '/ownProfile' => const OwnProfileScreen(),
         '/editOwnProfile' => const EditOwnProfileScreen(),
         '/security' => const SecurityScreen(),

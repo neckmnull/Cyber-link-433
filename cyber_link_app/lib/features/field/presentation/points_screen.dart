@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -8,9 +6,12 @@ import '../../../core/backend/field_codec.dart';
 import '../../../core/backend/wire_codec.dart';
 import '../../../core/geo.dart';
 import '../../../core/location.dart';
+import '../../../core/phone.dart';
 import '../../../shared/models/message.dart';
 import '../../../shared/models/trust.dart';
 import '../../../shared/widgets/ui_components.dart';
+import 'compass_card.dart';
+import 'route_export.dart';
 
 /// A place to head for: the user's own mark or a position from the chat.
 class _Target {
@@ -46,7 +47,6 @@ class _Target {
 }
 
 /// Marks, positions from the chat, direction and distance to them, and GPX.
-/// No map: tiles would need the internet the app is built to do without.
 class PointsScreen extends StatefulWidget {
   const PointsScreen({super.key});
 
@@ -61,10 +61,28 @@ class _PointsScreenState extends State<PointsScreen> {
   bool _asked = false;
   bool _locating = false;
   _Target? _selected;
+  late Compass _compass;
+
+  @override
+  void dispose() {
+    final compass = _compass;
+    WidgetsBinding.instance.addPostFrameCallback((_) => compass.stop(this));
+    super.dispose();
+  }
+
+  void _select(_Target? target) {
+    setState(() => _selected = target);
+    if (target != null && onAndroid) {
+      _compass.start(this); // without a compass north stays at the top
+    } else {
+      _compass.stop(this);
+    }
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _compass = AppControllerScope.of(context).compass;
     // Once: the radio's updates also land here, and a refused permission would
     // be asked for again every second.
     if (_asked) return;
@@ -82,6 +100,7 @@ class _PointsScreenState extends State<PointsScreen> {
         _hereAt = DateTime.now();
         _hereError = null;
       });
+      _compass.correctFor(here);
     } on LocationUnavailable catch (error) {
       if (mounted) setState(() => _hereError = error.reason);
     } finally {
@@ -100,14 +119,7 @@ class _PointsScreenState extends State<PointsScreen> {
 
   List<_Target> _targets(AppController controller) => [
     for (final m in controller.marks)
-      _Target(
-        kMarkLabels[m.kind] ?? m.kind,
-        m.lat,
-        m.lon,
-        m.accuracyMeters,
-        m.time,
-        mark: m,
-      ),
+      _Target(m.title, m.lat, m.lon, m.accuracyMeters, m.time, mark: m),
     for (final msg in controller.radio.allMessages)
       if (msg.geo case final geo?)
         _Target(
@@ -128,24 +140,23 @@ class _PointsScreenState extends State<PointsScreen> {
         ),
   ];
 
+  List<Waypoint> _waypoints(List<_Target> targets) => [
+    for (final t in targets)
+      (
+        name: t.author != null && !t.name.contains(t.author!)
+            ? '${t.name} (${t.author})'
+            : t.name,
+        lat: t.lat,
+        lon: t.lon,
+      ),
+  ];
+
+  List<Waypoint> _marks(AppController controller) => [
+    for (final m in controller.marks) (name: m.title, lat: m.lat, lon: m.lon),
+  ];
+
   void _copyGpx(AppController controller, List<_Target> targets) {
-    final gpx = buildGpx(
-      [
-        for (final t in targets)
-          (
-            name: t.author != null && !t.name.contains(t.author!)
-                ? '${t.name} (${t.author})'
-                : t.name,
-            lat: t.lat,
-            lon: t.lon,
-          ),
-      ],
-      [
-        for (final m in controller.marks)
-          (name: kMarkLabels[m.kind] ?? m.kind, lat: m.lat, lon: m.lon),
-      ],
-      DateTime.now(),
-    );
+    final gpx = gpxOf(context, _waypoints(targets), _marks(controller));
     Clipboard.setData(ClipboardData(text: gpx));
     showAppSnackBar(context, 'GPX скопирован. Вставьте его в файл .gpx.');
   }
@@ -176,6 +187,17 @@ class _PointsScreenState extends State<PointsScreen> {
             onPressed: targets.isEmpty
                 ? null
                 : () => _copyGpx(controller, targets),
+            icon: const Icon(Icons.content_copy_outlined),
+          ),
+          IconButton(
+            tooltip: 'Сохранить GPX',
+            onPressed: targets.isEmpty
+                ? null
+                : () => exportGpx(
+                    context,
+                    _waypoints(targets),
+                    _marks(controller),
+                  ),
             icon: const Icon(Icons.file_download_outlined),
           ),
         ],
@@ -204,7 +226,8 @@ class _PointsScreenState extends State<PointsScreen> {
             _Heading(
               here: _here!,
               target: selected,
-              onClose: () => setState(() => _selected = null),
+              compass: controller.compass,
+              onClose: () => _select(null),
             ),
           const SectionHeader('Поставить метку здесь'),
           Padding(
@@ -248,7 +271,8 @@ class _PointsScreenState extends State<PointsScreen> {
               subtitle: Text(
                 [
                   if (_here != null) _whereFrom(_here!, t),
-                  '±${t.accuracy} м',
+                  // A mark put on the map has no error of the satellites.
+                  if (t.accuracy > 0) '±${t.accuracy} м',
                   t.old ? 'старая, время неизвестно' : clockTime(t.time),
                   if (t.fromPeer)
                     t.author != null
@@ -257,7 +281,7 @@ class _PointsScreenState extends State<PointsScreen> {
                 ].join(' · '),
               ),
               selected: t.same(selected),
-              onTap: () => setState(() => _selected = t),
+              onTap: () => _select(t),
               trailing: t.mark == null
                   ? null
                   : PopupMenuButton<String>(
@@ -273,9 +297,7 @@ class _PointsScreenState extends State<PointsScreen> {
                           );
                         } else {
                           controller.removeMark(t.mark!);
-                          if (t.same(_selected)) {
-                            setState(() => _selected = null);
-                          }
+                          if (t.same(_selected)) _select(null);
                         }
                       },
                       itemBuilder: (_) => const [
@@ -293,15 +315,15 @@ class _PointsScreenState extends State<PointsScreen> {
               leading: const Icon(Icons.route_outlined),
               title: Text(formatDistance(routeLength)),
               subtitle: Text(
-                '${route.length} меток в порядке постановки, по прямой',
+                'Меток: ${route.length}, в порядке постановки, по прямой',
               ),
             ),
           ],
           Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
-              'Направление указано от истинного севера. Сверяйтесь с компасом: '
-              'телефон без движения не знает, куда он повёрнут.',
+              'Выберите точку: стрелка покажет на неё, если держать телефон '
+              'ровно. Без компаса вверху север.',
               style: theme.textTheme.bodySmall,
             ),
           ),
@@ -322,11 +344,13 @@ class _Heading extends StatelessWidget {
   const _Heading({
     required this.here,
     required this.target,
+    required this.compass,
     required this.onClose,
   });
 
   final GeoPoint here;
   final _Target target;
+  final Compass compass;
   final VoidCallback onClose;
 
   @override
@@ -336,72 +360,58 @@ class _Heading extends StatelessWidget {
     final distance = distanceMeters(here.lat, here.lon, target.lat, target.lon);
     // Both positions are uncertain; nearer than that the direction means nothing.
     final uncertain = distance < here.accuracyMeters + target.accuracy;
+    final dial = ValueListenableBuilder<double?>(
+      valueListenable: compass,
+      builder: (context, heading, _) => CompassDial(
+        heading: heading,
+        bearing: uncertain ? null : bearing,
+        ink: theme.colorScheme.onSurface,
+        size: 112,
+      ),
+    );
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(target.name, style: theme.textTheme.titleMedium),
+        Text(formatDistance(distance), style: theme.textTheme.headlineSmall),
+        Text(
+          uncertain
+              ? 'Вы рядом: ближе, чем точность координат'
+              : 'Азимут ${bearing.round() % 360}° (${compassPoint(bearing)})',
+        ),
+        if (target.fromPeer)
+          Text(
+            target.author != null
+                ? 'Координаты от: ${target.author}'
+                : 'Координаты прислал собеседник',
+          ),
+      ],
+    );
+    final close = IconButton(
+      tooltip: 'Закрыть',
+      onPressed: onClose,
+      icon: const Icon(Icons.close),
+    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 96,
-              height: 96,
-              child: Stack(
-                alignment: Alignment.center,
+        // Large text does not fit between the dial and the button.
+        child: MediaQuery.textScalerOf(context).scale(1) > 1.3
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Positioned(
-                    top: 0,
-                    child: Text('С', style: theme.textTheme.labelLarge),
-                  ),
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: theme.colorScheme.outline),
-                    ),
-                  ),
-                  if (!uncertain)
-                    Transform.rotate(
-                      angle: bearing * pi / 180,
-                      child: Icon(
-                        Icons.navigation,
-                        size: 40,
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
+                  Row(children: [dial, const Spacer(), close]),
+                  words,
+                ],
+              )
+            : Row(
+                spacing: 16,
+                children: [
+                  dial,
+                  Expanded(child: words),
+                  close,
                 ],
               ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(target.name, style: theme.textTheme.titleMedium),
-                  Text(
-                    formatDistance(distance),
-                    style: theme.textTheme.headlineSmall,
-                  ),
-                  Text(
-                    uncertain
-                        ? 'Вы рядом: ближе, чем точность координат'
-                        : 'Азимут ${bearing.round()}° (${compassPoint(bearing)})',
-                  ),
-                  if (target.fromPeer)
-                    Text(
-                      target.author != null
-                          ? 'Координаты от: ${target.author}'
-                          : 'Координаты прислал собеседник',
-                    ),
-                ],
-              ),
-            ),
-            IconButton(
-              tooltip: 'Закрыть',
-              onPressed: onClose,
-              icon: const Icon(Icons.close),
-            ),
-          ],
-        ),
       ),
     );
   }

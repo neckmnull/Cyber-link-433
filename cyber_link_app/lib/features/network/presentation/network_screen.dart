@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../app/shell.dart';
 import '../../../app/state/app_controller.dart';
 import '../../../core/backend/radio_backend.dart';
 import '../../../shared/models/message.dart';
@@ -37,7 +36,7 @@ const List<(String, bool, String)> _capabilities = [
     true,
     'до 15 раций по пути, обычно до 10',
   ),
-  ('Групповые ключи', false, 'групповых чатов нет'),
+  ('Группа', true, 'до 8 раций с общим ключом, на обычной дальности'),
   ('Открытый SOS', true, 'без подтверждения приёма'),
   ('USB и Bluetooth', false, 'нет ответной части в прошивке'),
 ];
@@ -184,9 +183,8 @@ class _NetworkScreenState extends State<NetworkScreen> {
     final answered = ping?.whereType<int>().toList() ?? const <int>[];
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: MainAppBar(
-        title: 'Сеть',
+      appBar: AppBar(
+        title: const Text('Сеть'),
         actions: [
           IconButton(
             tooltip: 'Скопировать отчёт',
@@ -275,7 +273,31 @@ class _NetworkScreenState extends State<NetworkScreen> {
                 ),
               ),
           SectionHeader('Очередь (${pending.length})'),
+          SwitchListTile(
+            secondary: const Icon(Icons.pause_circle_outline),
+            title: const Text('Придержать отправку'),
+            subtitle: const Text(
+              'Сообщения ждут в телефоне. SOS уходит всё равно',
+            ),
+            value: radio.holding,
+            onChanged: (on) => radio.holding = on,
+          ),
           if (pending.isEmpty) const ListTile(title: Text('Очередь пуста')),
+          if (radio.queueCount > 1)
+            ListTile(
+              leading: const Icon(Icons.delete_sweep_outlined),
+              title: const Text('Очистить очередь'),
+              onTap: () async {
+                final confirmed = await showConfirmation(
+                  context,
+                  title: 'Очистить очередь?',
+                  message: 'Сообщения, которые ещё не ушли, удалятся.',
+                  confirmLabel: 'Очистить',
+                  danger: true,
+                );
+                if (confirmed) radio.clearQueue();
+              },
+            ),
           for (final m in pending)
             ListTile(
               leading: Icon(switch (m.status) {

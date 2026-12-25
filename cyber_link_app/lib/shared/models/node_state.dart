@@ -283,6 +283,7 @@ class NodeState {
     this.rssi,
     this.snr,
     this.batteryPercent,
+    this.batteryMv,
     this.charging = false,
     this.lowBattery = false,
     this.groupSupported = false,
@@ -381,6 +382,9 @@ class NodeState {
       mtu: number('mtu'),
       tamper: string('tamper'),
       batteryPercent: flag('bat_present') ? number('bat_pct') : null,
+      batteryMv: flag('bat_present') && number('bat_mv') > 0
+          ? number('bat_mv')
+          : null,
       charging: flag('bat_chg'),
       lowBattery: flag('bat_low'),
       messages: NodeMessage.listFrom(source['msgs']),
@@ -404,6 +408,9 @@ class NodeState {
   final int sosSent;
   final String range;
   final String rangeState;
+
+  /// Spreading factor of LoRa: the far range is slower and more sensitive.
+  int get spreadingFactor => range == 'far' ? 9 : 7;
 
   /// Whether the radio sends on the packets of others; null: its radio module
   /// cannot.
@@ -450,6 +457,7 @@ class NodeState {
 
   /// Null when the radio runs from a cable and reports no battery.
   final int? batteryPercent;
+  final int? batteryMv;
   final bool charging;
   final bool lowBattery;
   final List<NodeMessage> messages;
@@ -512,6 +520,7 @@ class NodeState {
     rssi: rssi,
     snr: snr,
     batteryPercent: batteryPercent,
+    batteryMv: batteryMv,
     charging: charging,
     lowBattery: lowBattery,
     groupSupported: groupSupported,

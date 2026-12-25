@@ -1,3 +1,4 @@
+import '../../core/backend/field_codec.dart';
 import 'node_state.dart';
 
 /// How far the second radio can be trusted, from evidence only.
@@ -51,12 +52,16 @@ class FieldMark {
     this.lat,
     this.lon,
     this.accuracyMeters,
-    this.time,
-  );
+    this.time, {
+    this.caption = '',
+  });
 
   final String kind;
   final double lat;
   final double lon;
   final int accuracyMeters;
   final DateTime time;
+  final String caption;
+
+  String get title => caption.isEmpty ? kMarkLabels[kind] ?? kind : caption;
 }

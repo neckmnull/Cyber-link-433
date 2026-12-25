@@ -184,6 +184,10 @@ class DemoNodeTransport implements NodeTransport {
         'last_rx_s': lastRx == null
             ? null
             : _now().difference(lastRx!).inSeconds,
+        if (lastRx != null) ...{
+          'rssi': -74 - _peerId * 5 % 13,
+          'snr': 9 - _peerId % 4,
+        },
         'group': _group == null
             ? null
             : {

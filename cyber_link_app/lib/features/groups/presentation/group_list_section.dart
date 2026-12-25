@@ -10,6 +10,29 @@ import '../../chats/presentation/widgets/chat_card.dart';
 import 'group_dialogs.dart';
 import 'group_style.dart';
 
+/// Asks to put the friend or the group to the top of the list.
+Future<void> pinChat(BuildContext context, {required bool group}) async {
+  final controller = AppControllerScope.of(context);
+  if (controller.radio.node?.group == null) return; // nothing to choose from
+  final pinned = controller.settings.groupOnTop == group;
+  final confirmed = await showModalBottomSheet<bool>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheet) => SafeArea(
+      child: ListTile(
+        leading: const Icon(Icons.push_pin_outlined),
+        title: Text(pinned ? 'Чат уже наверху' : 'Закрепить чат наверху'),
+        onTap: () => Navigator.of(sheet).pop(!pinned),
+      ),
+    ),
+  );
+  if (confirmed == true) {
+    await controller.updateSettings(
+      controller.settings.copyWith(groupOnTop: group),
+    );
+  }
+}
+
 /// Group invitation card, active group chat row, or "create group" entry for
 /// [ChatListScreen]. Renders nothing on firmware without group support.
 class GroupListSection extends StatefulWidget {
@@ -138,6 +161,7 @@ class _GroupListSectionState extends State<GroupListSection> {
               '/conversation',
               arguments: const ConversationScreenArgs(group: true),
             ),
+            onLongPress: () => pinChat(context, group: true),
           )
         else
           ChatCard(

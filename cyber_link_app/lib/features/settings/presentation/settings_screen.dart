@@ -18,6 +18,19 @@ class SettingsScreen extends StatelessWidget {
         children: [
           SettingsGroup(
             rows: [
+              SettingsSwitch(
+                title: 'Расширенные настройки',
+                subtitle: 'Радиолаборатория, профиль рельефа, поиск по сигналу',
+                value: controller.settings.advanced,
+                onChanged: (on) => controller.updateSettings(
+                  controller.settings.copyWith(advanced: on),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SettingsGroup(
+            rows: [
               SettingsTile(
                 icon: Icons.person_outline,
                 title: 'Мой профиль',

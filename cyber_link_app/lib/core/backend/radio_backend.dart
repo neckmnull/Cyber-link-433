@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../shared/models/message.dart';
 import '../../shared/models/node_state.dart';
+import 'field_codec.dart';
 import 'node_transport.dart';
 import 'wire_codec.dart';
 
@@ -130,6 +131,18 @@ class RadioBackend extends ChangeNotifier {
   void _log(String text, {bool warning = false}) {
     _events.add(RadioEvent(DateTime.now(), text, warning: warning));
     if (_events.length > 200) _events.removeAt(0);
+  }
+
+  /// While true the phone keeps what is written and gives the radio nothing.
+  /// SOS is not a message and goes out as always.
+  bool get holding => _holding;
+  bool _holding = false;
+
+  set holding(bool on) {
+    _holding = on;
+    _log(on ? 'Отправка остановлена' : 'Отправка продолжена');
+    notifyListeners();
+    if (!on) refresh();
   }
 
   int get queueCount =>
@@ -355,7 +368,7 @@ class RadioBackend extends ChangeNotifier {
         );
       } else {
         id = _addFrom(item, old: item.old || !_synced);
-        if (item.incoming && _synced) {
+        if (item.incoming && _synced && _messages.last.field is! RoutePart) {
           if (item.group) {
             _groupUnread++;
             onGroupIncoming?.call();
@@ -469,7 +482,7 @@ class RadioBackend extends ChangeNotifier {
 
   Future<void> _sendNext() async {
     final node = _node;
-    if (_session == SessionState.closed || node == null) return;
+    if (_session == SessionState.closed || node == null || _holding) return;
     if (_handed != null ||
         node.messages.any((m) => m.status == MessageStatus.transmitting)) {
       return;
@@ -633,6 +646,12 @@ class RadioBackend extends ChangeNotifier {
     _log('Сообщение убрано из очереди');
     notifyListeners();
     return true;
+  }
+
+  void clearQueue() {
+    for (final m in [..._messages]) {
+      if (m.status == MessageStatus.queued) cancel(m.id);
+    }
   }
 
   /// Times [count] state requests; null marks a request without a reply.
@@ -875,6 +894,7 @@ class RadioBackend extends ChangeNotifier {
 
   void _wipe() {
     _epoch++;
+    _holding = false;
     _peerKey = '';
     _groupKey = null;
     _messages = <ChatMessage>[];

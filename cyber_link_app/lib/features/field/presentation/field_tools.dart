@@ -704,6 +704,7 @@ class FieldCard extends StatelessWidget {
           ),
         ],
       ),
+      RouteNote() || RoutePart() => line(Icons.map_outlined, payload.preview),
       FileNote(:final name, :final chunks, :final previewText) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

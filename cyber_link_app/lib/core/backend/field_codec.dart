@@ -29,6 +29,7 @@ const Map<String, String> kMarkLabels = <String, String>{
   'water': 'Вода',
   'hazard': 'Опасность',
   'relay': 'Точка связи',
+  'custom': 'Метка',
 };
 
 class CheckIn extends FieldPayload {
@@ -124,6 +125,29 @@ class FileNote extends FieldPayload {
   String get preview => 'Файл: $name';
 }
 
+/// Announces a route that comes in [parts] messages after it (route_codec.dart).
+class RouteNote extends FieldPayload {
+  const RouteNote(this.id, this.parts);
+
+  final String id;
+  final int parts;
+
+  @override
+  String get preview => 'Маршрут и метки';
+}
+
+class RoutePart extends FieldPayload {
+  const RoutePart(this.id, this.number, this.of, this.body);
+
+  final String id;
+  final int number;
+  final int of;
+  final String body;
+
+  @override
+  String get preview => 'Часть маршрута $number из $of';
+}
+
 /// A vote is an ordinary reply to the poll, so the Kotlin app shows it too.
 const String kVotePrefix = 'Голос: ';
 
@@ -137,6 +161,12 @@ final _weather = RegExp(
 final _poll = RegExp(r'^@POLL([^|]{1,48})\|([^|]+)$');
 final _sketch = RegExp(r'^@SK[A-Za-z0-9_.-]+$');
 final _drop = RegExp(r'^@DROP([A-Za-z0-9_-]{1,8})\|([^|]*)$');
+final _route = RegExp(
+  r'^@FILEroute_sirius\.gpx:([1-9]\d?)\|GPX1 ([a-z0-9]{1,14}-[0-9a-f]{4})$',
+);
+final _routePart = RegExp(
+  r'^@GPX1:([a-z0-9]{1,14}-[0-9a-f]{4}):(\d\d)/(\d\d):([A-Za-z0-9_-]+)$',
+);
 final _file = RegExp(r'^@FILE([^:|]{1,24}):(\d{1,2})\|([^|]*)$');
 
 bool _within(int value, int low, int high) => value >= low && value <= high;
@@ -183,6 +213,12 @@ FieldPayload? parseField(String text) {
   if (_drop.firstMatch(text) case final m?) {
     return DeadDrop(m[1]!, m[2]!.trim());
   }
+  if (_route.firstMatch(text) case final m?) {
+    return RouteNote(m[2]!, int.parse(m[1]!));
+  }
+  if (_routePart.firstMatch(text) case final m?) {
+    return RoutePart(m[1]!, int.parse(m[2]!), int.parse(m[3]!), m[4]!);
+  }
   if (_file.firstMatch(text) case final m?) {
     final chunks = int.parse(m[2]!);
     if (!_within(chunks, 1, 32)) return null;
@@ -191,7 +227,8 @@ FieldPayload? parseField(String text) {
   return null;
 }
 
-String _clean(String text, int maxRunes, {String forbidden = '|'}) {
+/// One line without control characters and [forbidden] ones.
+String cleanText(String text, int maxRunes, {String forbidden = '|'}) {
   var out = text
       .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ')
       .replaceAll(RegExp('[${RegExp.escape(forbidden)}\n\r]'), ' ')
@@ -204,7 +241,7 @@ String _clean(String text, int maxRunes, {String forbidden = '|'}) {
 
 String encodeCheckIn(String status, int battery, int people, String note) {
   assert(kCheckInLabels.containsKey(status));
-  return '@CHK$status:${battery.clamp(0, 100)}:${people.clamp(1, 20)}|${_clean(note, 48)}';
+  return '@CHK$status:${battery.clamp(0, 100)}:${people.clamp(1, 20)}|${cleanText(note, 48)}';
 }
 
 String encodeMedevac(
@@ -214,17 +251,17 @@ String encodeMedevac(
   required String note,
 }) {
   assert(kUrgencyLabels.containsKey(urgency));
-  final cleanInjury = _clean(injury, 24, forbidden: '|:');
-  return '@MED$urgency:${conscious ? 1 : 0}:${cleanInjury.isEmpty ? 'Не указано' : cleanInjury}|${_clean(note, 48)}';
+  final cleanInjury = cleanText(injury, 24, forbidden: '|:');
+  return '@MED$urgency:${conscious ? 1 : 0}:${cleanInjury.isEmpty ? 'Не указано' : cleanInjury}|${cleanText(note, 48)}';
 }
 
 /// Null when there is no question or fewer than two options.
 String? encodePoll(String question, List<String> options) {
-  final q = _clean(question, 48);
+  final q = cleanText(question, 48);
   final opts = [
     for (final o in options)
-      if (_clean(o, 22, forbidden: '|;').isNotEmpty)
-        _clean(o, 22, forbidden: '|;'),
+      if (cleanText(o, 22, forbidden: '|;').isNotEmpty)
+        cleanText(o, 22, forbidden: '|;'),
   ].take(4).toList();
   if (q.isEmpty || opts.length < 2) return null;
   return '@POLL$q|${opts.join(';')}';

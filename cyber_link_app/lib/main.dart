@@ -15,16 +15,17 @@ const bool _demo = bool.fromEnvironment('DEMO');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // In a browser the radio is always a pretend one.
+  final stand = _demo || kIsWeb
+      ? DemoNodeTransport(invite: 'Поход', nick: 'Lev')
+      : null;
   final controller = AppController(
+    stand: stand,
     background:
         !kIsWeb && !_demo && defaultTargetPlatform == TargetPlatform.android
         ? const MethodChannel('cyberlink/background')
         : null,
-    radio: RadioBackend(
-      _demo
-          ? DemoNodeTransport(invite: 'Поход', nick: 'Lev')
-          : createNodeTransport(),
-    ),
+    radio: RadioBackend(stand ?? createNodeTransport()),
     settingsRepository: PersistentSettingsRepository(),
     userProfileRepository: PersistentUserProfileRepository(),
   );

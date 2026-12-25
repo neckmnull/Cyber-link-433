@@ -51,3 +51,6 @@ android/local.properties
 *.aab
 *.jks
 *.keystore
+
+# Heights for the terrain profile of the app, made by tools/make_terrain.py
+!cyber_link_app/assets/terrain/*.bin

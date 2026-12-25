@@ -20,8 +20,8 @@ def violations(path, content):
 def main():
     try:
         names = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, stderr=subprocess.DEVNULL).decode("utf-8").split("\0")
-    except (OSError, subprocess.CalledProcessError):  # an unpacked archive: every file in it is checked
-        names = [path.relative_to(ROOT).as_posix() for path in ROOT.rglob("*")]
+    except (OSError, subprocess.CalledProcessError):  # an unpacked archive: every file in it is checked, but not what was built here
+        names = [path.relative_to(ROOT).as_posix() for path in ROOT.rglob("*") if path.relative_to(ROOT).parts[0] != "build"]
     errors = []
     for name in filter(None, names):
         path = ROOT / name

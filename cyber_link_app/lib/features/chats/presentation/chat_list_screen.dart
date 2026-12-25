@@ -35,6 +35,42 @@ class ChatListScreen extends StatelessWidget {
     final profile = controller.profile;
     final starredCount = controller.starredMessages.length;
 
+    final onTop = controller.settings.groupOnTop && radio.node?.group != null;
+    final friend = radio.node?.e2ee != true && last == null
+        ? null
+        : ChatCard(
+            leading: Avatar(
+              initials: initialsOf(name),
+              style: controller.settings.peerAvatar(),
+            ),
+            title: name,
+            preview: last == null
+                ? (radio.hasOlder
+                      ? 'Есть более ранние сообщения'
+                      : 'Сообщений пока нет')
+                : last.incoming
+                ? last.preview
+                : 'Вы: ${last.preview}',
+            footer: [
+              if (last != null && !last.incoming)
+                StatusChip(
+                  label: last.status.label,
+                  tone: statusTone(last.status),
+                ),
+              if (last != null)
+                Text(messageTime(last), style: theme.textTheme.labelMedium),
+              if (controller.peerTrust == PeerTrust.verified)
+                Icon(
+                  Icons.verified_user_outlined,
+                  size: 16,
+                  color: colors.outline,
+                ),
+            ],
+            unread: radio.unreadCount,
+            onTap: () => Navigator.of(context).pushNamed('/conversation'),
+            onLongPress: () => pinChat(context, group: false),
+          );
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: MainAppBar(
@@ -192,39 +228,9 @@ class ChatListScreen extends StatelessWidget {
                 ),
               ),
             ),
-          if (radio.node?.e2ee == true || last != null)
-            ChatCard(
-              leading: Avatar(
-                initials: initialsOf(name),
-                style: controller.settings.peerAvatar(),
-              ),
-              title: name,
-              preview: last == null
-                  ? (radio.hasOlder
-                        ? 'Есть более ранние сообщения'
-                        : 'Сообщений пока нет')
-                  : last.incoming
-                  ? last.preview
-                  : 'Вы: ${last.preview}',
-              footer: [
-                if (last != null && !last.incoming)
-                  StatusChip(
-                    label: last.status.label,
-                    tone: statusTone(last.status),
-                  ),
-                if (last != null)
-                  Text(messageTime(last), style: theme.textTheme.labelMedium),
-                if (controller.peerTrust == PeerTrust.verified)
-                  Icon(
-                    Icons.verified_user_outlined,
-                    size: 16,
-                    color: colors.outline,
-                  ),
-              ],
-              unread: radio.unreadCount,
-              onTap: () => Navigator.of(context).pushNamed('/conversation'),
-            ),
-          const GroupListSection(),
+          if (onTop) const GroupListSection(),
+          ?friend,
+          if (!onTop) const GroupListSection(),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 12, 16, 96),
             child: Text(

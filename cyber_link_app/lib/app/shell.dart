@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../features/chats/presentation/chat_list_screen.dart'
     show ChatListScreen;
 import '../features/device/presentation/device_screen.dart';
-import '../features/network/presentation/network_screen.dart';
+import '../features/field/presentation/field_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
 import '../shared/widgets/connection_indicator.dart';
 import '../shared/widgets/sos.dart';
@@ -40,7 +40,7 @@ class _AuthenticatedShellState extends State<AuthenticatedShell>
       NavigationIcon(NavigationSymbol.chat, selected: true),
     ),
     (
-      'Сеть',
+      'Местность',
       NavigationIcon(NavigationSymbol.compass),
       NavigationIcon(NavigationSymbol.compass, selected: true),
     ),
@@ -68,11 +68,11 @@ class _AuthenticatedShellState extends State<AuthenticatedShell>
     final reduced = MediaQuery.disableAnimationsOf(context);
     final tabPages = IndexedStack(
       index: _visible,
-      children: const [
-        ChatListScreen(),
-        NetworkScreen(),
-        DeviceScreen(),
-        SettingsScreen(),
+      children: [
+        const ChatListScreen(),
+        FieldScreen(active: _visible == 1),
+        const DeviceScreen(),
+        const SettingsScreen(),
       ],
     );
     final pages = AnimatedBuilder(
@@ -161,19 +161,23 @@ class _AuthenticatedShellState extends State<AuthenticatedShell>
             ),
       bottomNavigationBar: wide
           ? null
-          : NavigationBar(
-              selectedIndex: _index,
-              onDestinationSelected: select,
-              destinations: _destinations.map((d) {
-                final count = d.$1 == 'Чаты'
-                    ? controller.radio.totalUnreadCount
-                    : 0;
-                return NavigationDestination(
-                  icon: _badge(d.$2, count),
-                  selectedIcon: _badge(d.$3, count),
-                  label: d.$1,
-                );
-              }).toList(),
+          : MediaQuery.withClampedTextScaling(
+              // The longest label still fits on a phone 320 wide.
+              maxScaleFactor: 1.15,
+              child: NavigationBar(
+                selectedIndex: _index,
+                onDestinationSelected: select,
+                destinations: _destinations.map((d) {
+                  final count = d.$1 == 'Чаты'
+                      ? controller.radio.totalUnreadCount
+                      : 0;
+                  return NavigationDestination(
+                    icon: _badge(d.$2, count),
+                    selectedIcon: _badge(d.$3, count),
+                    label: d.$1,
+                  );
+                }).toList(),
+              ),
             ),
     );
   }

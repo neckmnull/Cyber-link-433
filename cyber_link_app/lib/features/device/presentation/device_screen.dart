@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../app/shell.dart';
@@ -7,6 +9,8 @@ import '../../../shared/widgets/connection_indicator.dart';
 import '../../../shared/widgets/device_icon.dart';
 import '../../../shared/widgets/scalloped_clipper.dart';
 import '../../../shared/widgets/ui_components.dart';
+import 'demo_stand_sheet.dart';
+import 'phone_tools_screen.dart';
 
 final RegExp _wifiNetChars = RegExp(r'^[A-Za-z0-9_-]+$');
 
@@ -20,6 +24,23 @@ bool isValidWifiPassword(String raw) =>
 int? parseWifiIdle(String raw) {
   final value = int.tryParse(raw.trim());
   return value != null && value >= 0 && value <= 240 ? value : null;
+}
+
+Future<void> eraseKeys(BuildContext context) async {
+  final radio = AppControllerScope.of(context).radio;
+  final confirmed = await showConfirmation(
+    context,
+    title: 'Удалить ключи шифрования?',
+    message:
+        'Рация безвозвратно удалит ключи и сообщения и отключит Wi-Fi. '
+        'После этого потребуется задать новые PIN-коды и повторить '
+        'сопряжение.',
+    confirmLabel: 'Удалить',
+    danger: true,
+  );
+  if (!confirmed) return;
+  final error = await radio.zeroize();
+  if (error != null && context.mounted) showAppSnackBar(context, error);
 }
 
 /// Only what the firmware really reports and accepts.
@@ -62,26 +83,10 @@ class DeviceScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _zeroize(BuildContext context) async {
-    final radio = AppControllerScope.of(context).radio;
-    final confirmed = await showConfirmation(
-      context,
-      title: 'Удалить ключи шифрования?',
-      message:
-          'Рация безвозвратно удалит ключи и сообщения и отключит Wi-Fi. '
-          'После этого потребуется задать новые PIN-коды и повторить '
-          'сопряжение.',
-      confirmLabel: 'Удалить',
-      danger: true,
-    );
-    if (!confirmed) return;
-    final error = await radio.zeroize();
-    if (error != null && context.mounted) showAppSnackBar(context, error);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final radio = AppControllerScope.of(context).radio;
+    final controller = AppControllerScope.of(context);
+    final radio = controller.radio;
     final node = radio.node;
     final status = linkStatusOf(radio);
     final theme = Theme.of(context);
@@ -156,6 +161,35 @@ class DeviceScreen extends StatelessWidget {
           ],
           const SizedBox(height: 8),
           SettingsGroup(
+            title: 'Инструменты',
+            rows: [
+              if (controller.settings.advanced)
+                SettingsTile(
+                  icon: Icons.science_outlined,
+                  title: 'Радиолаборатория',
+                  subtitle: 'Радиоканал, сжатие, узлы, консоль, защита',
+                  onTap: () => Navigator.of(context).pushNamed('/radioLab'),
+                ),
+              for (final tool in PhoneTool.values)
+                SettingsTile(
+                  icon: tool.icon,
+                  title: tool.title,
+                  subtitle: tool.subtitle,
+                  onTap: () =>
+                      Navigator.of(context)
+                          .pushNamed('/phoneTool', arguments: tool),
+                ),
+              if (controller.stand case final stand?)
+                SettingsTile(
+                  icon: Icons.compare_arrows,
+                  title: 'Стенд двух раций',
+                  subtitle: 'Управлять второй, придуманной рацией',
+                  onTap: () => showDemoStand(context, stand),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SettingsGroup(
             title: 'Управление',
             rows: [
               if (node != null && (node.range == 'near' || node.range == 'far'))
@@ -227,6 +261,7 @@ class DeviceScreen extends StatelessWidget {
                 subtitle: 'Проверка звука и поиск рации',
                 onTap: () => _run(context, radio.testSignal(), 'Сигнал подан.'),
               ),
+              const _BatterySwap(),
               SettingsTile(
                 icon: Icons.lock_outline,
                 title: 'Заблокировать рацию',
@@ -263,7 +298,7 @@ class DeviceScreen extends StatelessWidget {
                 title: const Text('Удалить ключи шифрования'),
                 subtitle: const Text('Действие необратимо'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => _zeroize(context),
+                onTap: () => eraseKeys(context),
               ),
             ],
           ),
@@ -304,6 +339,49 @@ class DeviceScreen extends StatelessWidget {
       trailing: const SizedBox.shrink(),
     ),
   ];
+}
+
+/// Counts the seconds a radio with an ionistor should live without batteries.
+class _BatterySwap extends StatefulWidget {
+  const _BatterySwap();
+
+  @override
+  State<_BatterySwap> createState() => _BatterySwapState();
+}
+
+class _BatterySwapState extends State<_BatterySwap> {
+  static const _seconds = 20;
+
+  int _left = 0;
+  Timer? _timer;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _toggle() {
+    _timer?.cancel();
+    setState(() => _left = _left > 0 ? 0 : _seconds);
+    if (_left == 0) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() => _left--);
+      if (_left == 0) timer.cancel();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    icon: Icons.battery_charging_full_outlined,
+    title: _left > 0 ? 'Меняйте батарейки: $_left с' : 'Сменить батарейки',
+    subtitle: _left > 0
+        ? 'Нажмите, когда закончите'
+        : 'Отсчёт $_seconds секунд, расчёт для платы с ионистором. Без него '
+              'рация сразу выключится',
+    trailing: const SizedBox.shrink(),
+    onTap: _toggle,
+  );
 }
 
 class _RangeControl extends StatelessWidget {

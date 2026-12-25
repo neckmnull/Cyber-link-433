@@ -70,7 +70,7 @@ void main() {
     expect(bearingDegrees(0, 0, 0, 1), closeTo(90, 1e-9));
     expect(compassPoint(350), 'С');
     expect(compassPoint(225), 'ЮЗ');
-    expect(formatDistance(1234), '1.23 км');
+    expect(formatDistance(1234), '1,23 км');
   });
 
   test('GPX escapes names', () {

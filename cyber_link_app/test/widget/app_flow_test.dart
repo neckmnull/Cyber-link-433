@@ -53,6 +53,13 @@ Future<void> _unlock(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _openNetwork(WidgetTester tester) async {
+  await tester.tap(find.text('Местность').last);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Сеть'));
+  await tester.pumpAndSettle();
+}
+
 Future<void> _polls(WidgetTester tester, int count) async {
   for (var i = 0; i < count; i++) {
     await tester.pump(const Duration(seconds: 1));
@@ -235,6 +242,7 @@ void main() {
     _transport.peerReachable = false;
     await tester.tap(find.text('Рация').last);
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Дальняя'), 200);
     await Scrollable.ensureVisible(
       tester.element(find.text('Дальняя')),
       alignment: 0.5,
@@ -600,8 +608,7 @@ void main() {
     await _openApp(tester, controller);
     await _unlock(tester);
     _transport.peerReachable = false;
-    await tester.tap(find.text('Сеть').last);
-    await tester.pumpAndSettle();
+    await _openNetwork(tester);
     controller.radio.send('Секретный текст');
     controller.radio.send('Второе');
     await tester.pump();
@@ -610,8 +617,8 @@ void main() {
     await tester.pump();
     expect(find.text('Очередь (1)'), findsOneWidget);
 
-    // Past the button, so the navigation bar does not cover it.
-    await tester.scrollUntilVisible(find.byType(SwitchListTile), 100);
+    final helping = find.widgetWithText(SwitchListTile, 'Помогать соседям');
+    await tester.scrollUntilVisible(helping, 100);
     await tester.tap(find.text('Проверить: пять запросов к рации'));
     await tester.pump();
     await tester.pumpAndSettle();
@@ -622,10 +629,10 @@ void main() {
       isFalse,
     );
 
-    await tester.scrollUntilVisible(find.byType(SwitchListTile), 100);
+    await tester.scrollUntilVisible(helping, 100);
     expect(find.text('Рации слышат друг друга напрямую'), findsNothing);
     expect(find.text('Путь пока неизвестен'), findsOneWidget);
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(helping);
     await _polls(tester, 1);
     expect(_transport.relay, isFalse);
     expect(controller.radio.node!.relay, isFalse);
@@ -726,8 +733,7 @@ void main() {
       await _openApp(tester, controller);
       await _unlock(tester);
 
-      await tester.tap(find.text('Сеть').last);
-      await tester.pumpAndSettle();
+      await _openNetwork(tester);
       await tester.scrollUntilVisible(
         find.textContaining('Журнал событий'),
         200,
@@ -804,8 +810,7 @@ void main() {
       await _openApp(tester, controller);
       await _unlock(tester);
 
-      await tester.tap(find.text('Сеть').last);
-      await tester.pumpAndSettle();
+      await _openNetwork(tester);
       await tester.scrollUntilVisible(find.text('Режим позывного'), 250);
       await tester.pumpAndSettle();
       final callsignSwitch = find.descendant(
@@ -854,6 +859,8 @@ void main() {
       expect(_transport.callsign, 'RA1/ABC');
       expect(_transport.powerMw, 1000);
 
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Чаты').last);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Собеседник'));
@@ -881,8 +888,7 @@ void main() {
 
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Сеть').last);
-      await tester.pumpAndSettle();
+      await _openNetwork(tester);
       await tester.scrollUntilVisible(find.text('Позывной RA1/ABC'), 250);
       await tester.tap(
         find.descendant(
@@ -894,6 +900,8 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       expect(_transport.callsign, '');
 
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Чаты').last);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Собеседник'));
@@ -1036,7 +1044,10 @@ void main() {
       await _unlock(tester);
       expect(tester.takeException(), isNull);
 
-      for (final tab in ['Сеть', 'Рация', 'Настройки', 'Чаты']) {
+      await controller.updateSettings(
+        controller.settings.copyWith(advanced: true),
+      );
+      for (final tab in ['Местность', 'Рация', 'Настройки', 'Чаты']) {
         await tester.tap(find.text(tab).last);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: 'tab $tab');
@@ -1050,6 +1061,10 @@ void main() {
       final nav = Navigator.of(tester.element(find.byType(NavigationBar)));
       for (final route in [
         '/conversation',
+        '/network',
+        '/map',
+        '/points',
+        '/radioLab',
         '/favorites',
         '/contacts',
         '/ownProfile',
@@ -1340,8 +1355,7 @@ void main() {
       await _openApp(tester, controller);
       await _unlock(tester);
 
-      await tester.tap(find.text('Сеть').last);
-      await tester.pumpAndSettle();
+      await _openNetwork(tester);
       await tester.scrollUntilVisible(find.text('Не ушло'), 100);
       expect(find.text('Очередь (3)'), findsOneWidget);
       expect(find.text('Пропал свет'), findsOneWidget);
@@ -1532,8 +1546,7 @@ void main() {
       await _openApp(tester, controller);
       await _unlock(tester);
 
-      await tester.tap(find.text('Сеть').last);
-      await tester.pumpAndSettle();
+      await _openNetwork(tester);
       expect(find.text('Восстановить связь'), findsNothing);
 
       // Last personal message failed -> button appears.
